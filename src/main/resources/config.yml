@@ -1,0 +1,81 @@
+# VoiceNation-Core configuration. All messages and labels are in English.
+
+database:
+  host: "127.0.0.1"
+  port: 3306
+  name: "voicenation"
+  username: "voicenation"
+  password: "change-me"
+  ssl: false
+  pool-size: 10
+
+network:
+  lobby-server: "lobby"
+
+discord:
+  # Optional Discord webhook URL. Keep this value private.
+  webhook-url: ""
+
+punishments:
+  appeal-link: "https://discord.gg/your-server"
+  categories:
+    chat_minor:
+      display-name: "Minor chat violation"
+      escalation:
+        - type: WARN
+          duration: "PERM"
+        - type: MUTE
+          duration: "2h"
+        - type: MUTE
+          duration: "1d"
+        - type: BAN
+          duration: "7d"
+        - type: BAN
+          duration: "PERM"
+    toxicity:
+      display-name: "Toxic behavior"
+      escalation:
+        - type: WARN
+          duration: "PERM"
+        - type: MUTE
+          duration: "2h"
+        - type: MUTE
+          duration: "1d"
+        - type: BAN
+          duration: "7d"
+        - type: BAN
+          duration: "PERM"
+    advertising:
+      display-name: "Advertising"
+      escalation:
+        - type: MUTE
+          duration: "1d"
+        - type: BAN
+          duration: "14d"
+        - type: BAN
+          duration: "PERM"
+    bugusing:
+      display-name: "Bug abuse"
+      escalation:
+        - type: WARN
+          duration: "PERM"
+        - type: BAN
+          duration: "7d"
+        - type: BAN
+          duration: "30d"
+        - type: BAN
+          duration: "PERM"
+    cheating:
+      display-name: "Cheating"
+      escalation:
+        - type: BAN
+          duration: "14d"
+        - type: BAN
+          duration: "30d"
+        - type: BAN
+          duration: "PERM"
+    ban_evasion:
+      display-name: "Ban evasion"
+      escalation:
+        - type: BAN
+          duration: "PERM"

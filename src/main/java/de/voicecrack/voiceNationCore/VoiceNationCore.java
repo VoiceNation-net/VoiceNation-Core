@@ -1,0 +1,117 @@
+package de.voicecrack.voiceNationCore;
+
+import com.google.inject.Inject;
+import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
+import com.velocitypowered.api.plugin.Plugin;
+import com.velocitypowered.api.plugin.Dependency;
+import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
+import de.voicecrack.voiceNationCore.commands.CoreCommand;
+import de.voicecrack.voiceNationCore.config.PluginConfig;
+import de.voicecrack.voiceNationCore.database.Database;
+import de.voicecrack.voiceNationCore.listeners.CoreListener;
+import de.voicecrack.voiceNationCore.managers.ChatBufferManager;
+import de.voicecrack.voiceNationCore.managers.FriendManager;
+import de.voicecrack.voiceNationCore.managers.PartyManager;
+import de.voicecrack.voiceNationCore.managers.PunishmentManager;
+import de.voicecrack.voiceNationCore.managers.ReportManager;
+import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
+import org.slf4j.Logger;
+
+import java.nio.file.Path;
+
+@Plugin(
+        id = "voicenation-core",
+        name = "VoiceNation-Core",
+        version = "1.1.0",
+        dependencies = {
+                @Dependency(id = "luckperms", optional = true),
+                @Dependency(id = "floodgate", optional = true),
+                @Dependency(id = "carbonchat", optional = true),
+                @Dependency(id = "voicenation-discordlink", optional = true)
+        }
+)
+public class VoiceNationCore {
+
+    public static final MinecraftChannelIdentifier CHANNEL =
+            MinecraftChannelIdentifier.from("voicenation:main");
+
+    private final ProxyServer server;
+    private final Logger logger;
+    private final Path dataDirectory;
+    private Database database;
+    private PluginConfig config;
+    private FriendManager friendManager;
+    private PartyManager partyManager;
+    private PunishmentManager punishmentManager;
+    private ReportManager reportManager;
+    private PluginMessageBridge bridge;
+    private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
+
+    @Inject
+    public VoiceNationCore(ProxyServer server, Logger logger, @com.velocitypowered.api.plugin.annotation.DataDirectory Path dataDirectory) {
+        this.server = server;
+        this.logger = logger;
+        this.dataDirectory = dataDirectory;
+    }
+
+    @Subscribe
+    public void onProxyInitialization(ProxyInitializeEvent event) {
+        try {
+            config = PluginConfig.load(dataDirectory);
+            database = new Database(config);
+            database.initializeSchema().whenComplete((ignored, error) -> {
+                if (error != null) {
+                    logger.error("Unable to initialize the VoiceNation database schema.", error);
+                } else {
+                    logger.info("VoiceNation database schema is ready.");
+                }
+            });
+        } catch (Exception exception) {
+            throw new IllegalStateException("Unable to initialize VoiceNation-Core.", exception);
+        }
+
+        ChatBufferManager chatBuffer = new ChatBufferManager();
+        bridge = new PluginMessageBridge(server, CHANNEL);
+        friendManager = new FriendManager(server, database);
+        partyManager = new PartyManager(server, bridge, config);
+        punishmentManager = new PunishmentManager(server, database, config, logger);
+        reportManager = new ReportManager(server, database, config, bridge, chatBuffer, punishmentManager, logger);
+        api = new de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI(
+                friendManager, partyManager, punishmentManager, reportManager
+        );
+
+        server.getChannelRegistrar().register(CHANNEL);
+        server.getEventManager().register(this, new CoreListener(
+                server, database, config, bridge, friendManager, partyManager,
+                punishmentManager, reportManager, chatBuffer, logger
+        ));
+        CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager, reportManager, bridge);
+        server.getCommandManager().register("friend", command, "f");
+        server.getCommandManager().register("party", command, "p");
+        server.getCommandManager().register("hub", command);
+        server.getCommandManager().register("lobby", command);
+        server.getCommandManager().register("leave", command);
+        server.getCommandManager().register("punish", command);
+        server.getCommandManager().register("checkpunish", command);
+        server.getCommandManager().register("unpunish", command);
+        server.getCommandManager().register("report", command);
+        server.getCommandManager().register("reports", command);
+        server.getCommandManager().register("reportreview", command);
+        logger.info("VoiceNation-Core initialized.");
+    }
+
+    @Subscribe
+    public void onShutdown(com.velocitypowered.api.event.proxy.ProxyShutdownEvent event) {
+        if (database != null) {
+            database.close();
+        }
+        server.getChannelRegistrar().unregister(CHANNEL);
+    }
+
+    public static de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI getApi() {
+        return api;
+    }
+
+}

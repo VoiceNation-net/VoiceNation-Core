@@ -1,0 +1,547 @@
+package de.voicecrack.voiceNationCore.commands;
+
+import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.command.SimpleCommand;
+import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
+import de.voicecrack.voiceNationCore.config.PluginConfig;
+import de.voicecrack.voiceNationCore.managers.FriendManager;
+import de.voicecrack.voiceNationCore.managers.PartyManager;
+import de.voicecrack.voiceNationCore.managers.PunishmentManager;
+import de.voicecrack.voiceNationCore.managers.ReportManager;
+import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
+import de.voicecrack.voiceNationCore.util.Text;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+
+public final class CoreCommand implements SimpleCommand {
+    private static final List<String> FRIEND_SUBCOMMANDS = List.of("add", "accept", "deny", "remove", "list", "jump");
+    private static final List<String> PARTY_SUBCOMMANDS = List.of("invite", "accept", "deny", "kick", "promote", "leave", "list", "private");
+    private final ProxyServer server;
+    private final PluginConfig config;
+    private final FriendManager friends;
+    private final PartyManager parties;
+    private final PunishmentManager punishments;
+    private final ReportManager reports;
+    private final PluginMessageBridge bridge;
+
+    public CoreCommand(ProxyServer server, PluginConfig config, FriendManager friends, PartyManager parties,
+                      PunishmentManager punishments, ReportManager reports, PluginMessageBridge bridge) {
+        this.server = server;
+        this.config = config;
+        this.friends = friends;
+        this.parties = parties;
+        this.punishments = punishments;
+        this.reports = reports;
+        this.bridge = bridge;
+    }
+
+    @Override
+    public void execute(Invocation invocation) {
+        CommandSource source = invocation.source();
+        String root = invocation.alias().toLowerCase(Locale.ROOT);
+        String[] args = invocation.arguments();
+        if (!(source instanceof Player player)) {
+            source.sendMessage(Text.message("<red>This command can only be used by a player."));
+            return;
+        }
+        try {
+            switch (root) {
+                case "friend", "f" -> friend(player, args);
+                case "party", "p" -> party(player, args, root.equals("p"));
+                case "hub", "lobby" -> connectLobby(player);
+                case "leave" -> leave(player);
+                case "punish" -> punish(player, args);
+                case "checkpunish" -> checkPunish(player, args);
+                case "unpunish" -> unpunish(player, args);
+                case "report" -> report(player, args);
+                case "reports" -> showReports(player);
+                case "reportreview" -> reviewReport(player, args);
+                default -> player.sendMessage(Text.message("<red>Unknown command."));
+            }
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            player.sendMessage(Text.message("<red>" + Text.escape(exception.getMessage())));
+        }
+    }
+
+    private void friend(Player player, String[] args) {
+        if (args.length == 0) {
+            player.sendMessage(Text.message("<gray>Usage: <white>/friend <add|accept|deny|remove|list|jump> [player]"));
+            return;
+        }
+        switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "list" -> friends.list(player.getUniqueId()).whenComplete((list, error) -> complete(player, error, () -> {
+                if (list.isEmpty()) player.sendMessage(Text.message("<gray>You do not have any friends yet."));
+                else player.sendMessage(Text.message("<#FF55FF>Friends <dark_gray>┃ <white>" +
+                        list.stream().map(friend -> Text.escape(friend.username())).collect(java.util.stream.Collectors.joining("<gray>, <white>"))));
+            }));
+            case "add", "accept", "deny", "remove", "jump" -> {
+                if (args.length < 2) {
+                    player.sendMessage(Text.message("<gray>Usage: <white>/friend " + args[0] + " <player>"));
+                    return;
+                }
+                String name = args[1];
+                friends.findPlayer(name).whenComplete((found, lookupError) -> {
+                    if (lookupError != null) {
+                        error(player, lookupError);
+                        return;
+                    }
+                    if (found.isEmpty()) {
+                        player.sendMessage(Text.message("<red>Player <white>" + Text.escape(name) + "</white> was not found."));
+                        return;
+                    }
+                    FriendManager.PlayerRecord target = found.get();
+                    if (target.uuid().equals(player.getUniqueId())) {
+                        player.sendMessage(Text.message("<red>You cannot use this command on yourself."));
+                        return;
+                    }
+                    switch (args[0].toLowerCase(Locale.ROOT)) {
+                        case "add" -> {
+                            friends.request(player.getUniqueId(), target.uuid()).whenComplete((v, error) -> {
+                                complete(player, error, () -> player.sendMessage(Text.message(
+                                        "<green>Friend request sent to <white>" + Text.escape(target.username()) + "</white>.")));
+                                if (error == null) server.getPlayer(target.uuid()).ifPresent(recipient ->
+                                        recipient.sendMessage(Text.message(
+                                                "<#FF55FF>" + Text.escape(player.getUsername()) + " <gray>sent you a friend request. " +
+                                                        "<click:run_command:'/friend accept " + Text.escape(player.getUsername()) + "'><hover:show_text:'<green>Accept request'><green>[Accept]</green></hover></click> " +
+                                                        "<click:run_command:'/friend deny " + Text.escape(player.getUsername()) + "'><hover:show_text:'<red>Deny request'><red>[Deny]</red></hover></click>")));
+                            });
+                        }
+                        case "accept" -> friends.accept(player.getUniqueId(), target.uuid()).whenComplete((v, error) ->
+                                complete(player, error, () -> player.sendMessage(Text.message("<green>You are now friends with <white>" + Text.escape(target.username()) + "</white>."))));
+                        case "deny" -> friends.deny(player.getUniqueId(), target.uuid()).whenComplete((v, error) ->
+                                complete(player, error, () -> player.sendMessage(Text.message("<gray>Friend request denied."))));
+                        case "remove" -> friends.remove(player.getUniqueId(), target.uuid()).whenComplete((v, error) ->
+                                complete(player, error, () -> player.sendMessage(Text.message("<green>Friend removed."))));
+                        case "jump" -> jumpToFriend(player, target);
+                        default -> {}
+                    }
+                });
+            }
+            default -> player.sendMessage(Text.message("<red>Unknown friend subcommand."));
+        }
+    }
+
+    private void jumpToFriend(Player player, FriendManager.PlayerRecord target) {
+        server.getPlayer(target.uuid()).ifPresentOrElse(friend -> {
+            friend.getCurrentServer().ifPresentOrElse(connection -> {
+                String serverName = connection.getServer().getServerInfo().getName();
+                if (parties.isPrivateServer(serverName)) {
+                    player.sendMessage(Text.message("<red>You cannot join a private round."));
+                    return;
+                }
+                friends.areFriends(player.getUniqueId(), target.uuid()).whenComplete((isFriend, error) -> {
+                    if (error != null) {
+                        error(player, error);
+                    } else if (!isFriend) {
+                        player.sendMessage(Text.message("<red>You are not friends with that player."));
+                    } else {
+                        connect(player, connection.getServer());
+                    }
+                });
+            }, () -> player.sendMessage(Text.message("<red>That player is not connected to a server.")));
+        }, () -> player.sendMessage(Text.message("<red>That player is offline.")));
+    }
+
+    private void party(Player player, String[] args, boolean shortAlias) {
+        if (args.length == 0) {
+            player.sendMessage(Text.message("<gray>Usage: <white>/party <invite|accept|deny|kick|promote|leave|list|private> [player]"));
+            return;
+        }
+        String action = args[0].toLowerCase(Locale.ROOT);
+        if (shortAlias && !PARTY_SUBCOMMANDS.contains(action)) {
+            parties.chat(player, String.join(" ", args));
+            return;
+        }
+        switch (action) {
+            case "private" -> {
+                parties.togglePrivate(player);
+                player.sendMessage(Text.message("<green>Party privacy updated."));
+            }
+            case "list" -> {
+                List<String> members = parties.list(player.getUniqueId());
+                if (members.isEmpty()) player.sendMessage(Text.message("<gray>You are not in a party."));
+                else player.sendMessage(Text.message("<#FF55FF>Party <dark_gray>┃ <white>" + members.stream()
+                        .map(Text::escape).collect(java.util.stream.Collectors.joining("<gray>, <white>"))));
+            }
+            case "leave" -> {
+                parties.leave(player.getUniqueId());
+                player.sendMessage(Text.message("<gray>You left the party."));
+            }
+            case "invite", "accept", "deny", "kick", "promote" -> {
+                if (args.length < 2) {
+                    player.sendMessage(Text.message("<gray>Usage: <white>/party " + action + " <player>"));
+                    return;
+                }
+                String targetName = args[1];
+                server.getPlayer(targetName).ifPresentOrElse(target -> {
+                    switch (action) {
+                        case "invite" -> {
+                            try {
+                                parties.invite(player.getUniqueId(), target.getUniqueId());
+                                target.sendMessage(Text.message("<#FF55FF>" + Text.escape(player.getUsername()) +
+                                        " <gray>invited you to their party. <click:run_command:'/party accept " +
+                                        Text.escape(player.getUsername()) + "'><hover:show_text:'<green>Accept invite'><green>[Accept]</green></hover></click>"));
+                                player.sendMessage(Text.message("<green>Party invite sent."));
+                            } catch (IllegalArgumentException | IllegalStateException exception) {
+                                player.sendMessage(Text.message("<red>" + Text.escape(exception.getMessage())));
+                            }
+                        }
+                        case "accept" -> {
+                            parties.accept(player.getUniqueId(), target.getUniqueId());
+                            player.sendMessage(Text.message("<green>You joined the party."));
+                        }
+                        case "deny" -> {
+                            parties.deny(player.getUniqueId(), target.getUniqueId());
+                            player.sendMessage(Text.message("<gray>Party invite denied."));
+                        }
+                        case "kick" -> parties.kick(player.getUniqueId(), target.getUniqueId());
+                        case "promote" -> parties.promote(player.getUniqueId(), target.getUniqueId());
+                        default -> {}
+                    }
+                }, () -> player.sendMessage(Text.message("<red>That player must be online.")));
+            }
+            default -> player.sendMessage(Text.message("<red>Unknown party subcommand."));
+        }
+    }
+
+    private void connectLobby(Player player) {
+        Optional<RegisteredServer> lobby = server.getServer(config.lobbyServer());
+        if (lobby.isEmpty()) {
+            player.sendMessage(Text.message("<red>The lobby server is currently unavailable."));
+            return;
+        }
+        connect(player, lobby.get());
+    }
+
+    private void leave(Player player) {
+        String current = player.getCurrentServer().map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (current.toLowerCase(Locale.ROOT).startsWith("lobby")) {
+            if (parties.party(player.getUniqueId()).isPresent()) {
+                parties.leave(player.getUniqueId());
+                player.sendMessage(Text.message("<gray>You left the party."));
+            } else {
+                player.sendMessage(Text.message("<gray>You are already in the lobby."));
+            }
+            return;
+        }
+        connectLobby(player);
+    }
+
+    private void connect(Player player, RegisteredServer destination) {
+        player.createConnectionRequest(destination).connect().thenAccept(result -> {
+            if (!result.isSuccessful()) player.sendMessage(Text.message("<red>Could not connect you to that server."));
+        });
+    }
+
+    private void punish(Player moderator, String[] args) {
+        if (!moderator.hasPermission("voicenation.staff.punish")) {
+            moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length < 1) {
+            requestPunishGui(moderator, null);
+            return;
+        }
+        friends.findPlayer(args[0]).whenComplete((target, error) -> {
+            if (error != null) { error(moderator, error); return; }
+            if (target.isEmpty()) {
+                moderator.sendMessage(Text.message("<red>Player was not found."));
+                return;
+            }
+            if (args.length == 1) {
+                requestPunishGui(moderator, target.get());
+                return;
+            }
+            String category = args[1].toLowerCase(Locale.ROOT);
+            String proof = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : "";
+            punishments.punish(moderator, target.get(), category, proof, null).whenComplete((applied, punishError) ->
+                    complete(moderator, punishError, () -> moderator.sendMessage(Text.message("<green>Applied <white>" +
+                            applied.punishment().type() + "</white> punishment <#FF55FF>#" + applied.punishment().id() +
+                            " <gray>(level " + applied.punishment().offenseLevel() + ")."))));
+        });
+    }
+
+    private void checkPunish(Player moderator, String[] args) {
+        if (!moderator.hasPermission("voicenation.staff.check")) {
+            moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length < 1) {
+            moderator.sendMessage(Text.message("<gray>Usage: <white>/checkpunish <player>"));
+            return;
+        }
+        friends.findPlayer(args[0]).whenComplete((target, error) -> {
+            if (error != null) { error(moderator, error); return; }
+            if (target.isEmpty()) { moderator.sendMessage(Text.message("<red>Player was not found.")); return; }
+            punishments.history(target.get().uuid()).whenComplete((history, historyError) -> complete(moderator, historyError, () -> {
+                if (history.isEmpty()) {
+                    moderator.sendMessage(Text.message("<gray>No punishments found."));
+                    return;
+                }
+                moderator.sendMessage(Text.message("<#FF55FF>Punishments for <white>" + Text.escape(target.get().username()) + ":"));
+                history.forEach(punishment -> {
+                    String status = punishment.revokedBy() != null ? "REVOKED" :
+                            !punishment.active() || (punishment.expiresAt() != 0 && punishment.expiresAt() <= System.currentTimeMillis()) ? "EXPIRED" : "ACTIVE";
+                    String proof = punishment.proof().isBlank() ? "None" : proofButtons(punishment.proof());
+                    moderator.sendMessage(Text.message("<gray>#" + punishment.id() + " <dark_gray>┃ <white>" +
+                            Text.escape(punishment.category()) + " <gray>Lv." + punishment.offenseLevel() + " " +
+                            punishment.type() + " <dark_gray>┃ <gray>" + PunishmentManager.remaining(punishment.expiresAt()) +
+                            " <dark_gray>┃ <gray>by " + Text.escape(punishment.moderatorName()) + " " + proof +
+                            " <dark_gray>┃ <" + (status.equals("ACTIVE") ? "green" : status.equals("EXPIRED") ? "gray" : "red") +
+                            ">" + status + "</" + (status.equals("ACTIVE") ? "green" : status.equals("EXPIRED") ? "gray" : "red") + ">"));
+                });
+            }));
+        });
+    }
+
+    private void unpunish(Player moderator, String[] args) {
+        if (!moderator.hasPermission("voicenation.staff.unpunish")) {
+            moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length < 2) {
+            moderator.sendMessage(Text.message("<gray>Usage: <white>/unpunish <id> <reason>"));
+            return;
+        }
+        try {
+            int id = Integer.parseInt(args[0]);
+            String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+            punishments.revoke(id, moderator.getUniqueId(), reason).whenComplete((ignored, error) ->
+                    complete(moderator, error, () -> moderator.sendMessage(Text.message("<green>Punishment <white>#" + id + "</white> revoked."))));
+        } catch (NumberFormatException exception) {
+            moderator.sendMessage(Text.message("<red>Punishment ID must be a number."));
+        }
+    }
+
+    private void report(Player reporter, String[] args) {
+        if (args.length < 1) {
+            requestReportGui(reporter, null);
+            return;
+        }
+        if (args.length == 1) {
+            friends.findPlayer(args[0]).whenComplete((target, error) -> {
+                if (error != null) { error(reporter, error); return; }
+                if (target.isEmpty()) {
+                    reporter.sendMessage(Text.message("<red>Player was not found."));
+                    return;
+                }
+                requestReportGui(reporter, target.get());
+            });
+            return;
+        }
+        String type = args.length > 1 && (args[1].equalsIgnoreCase("CHAT") || args[1].equalsIgnoreCase("GAMEPLAY"))
+                ? args[1].toUpperCase(Locale.ROOT) : "CHAT";
+        int reasonIndex = args.length > 1 && (args[1].equalsIgnoreCase("CHAT") || args[1].equalsIgnoreCase("GAMEPLAY")) ? 2 : 1;
+        if (args.length <= reasonIndex) {
+            friends.findPlayer(args[0]).whenComplete((target, error) -> {
+                if (error != null) { error(reporter, error); return; }
+                if (target.isEmpty()) reporter.sendMessage(Text.message("<red>Player was not found."));
+                else requestReportGui(reporter, target.get());
+            });
+            return;
+        }
+        String reason = args.length > reasonIndex ? String.join(" ", Arrays.copyOfRange(args, reasonIndex, args.length)) : "No reason provided";
+        friends.findPlayer(args[0]).whenComplete((target, error) -> {
+            if (error != null) { error(reporter, error); return; }
+            if (target.isEmpty()) { reporter.sendMessage(Text.message("<red>Player was not found.")); return; }
+            if (target.get().uuid().equals(reporter.getUniqueId())) {
+                reporter.sendMessage(Text.message("<red>You cannot report yourself."));
+                return;
+            }
+            String serverName = reporter.getCurrentServer().map(connection -> connection.getServer().getServerInfo().getName()).orElse("unknown");
+            reports.create(reporter, target.get(), type, reason, serverName).whenComplete((created, reportError) ->
+                    complete(reporter, reportError, () -> reporter.sendMessage(Text.message("<green>Report <white>#" +
+                            created.report().id() + "</white> submitted to the staff team."))));
+        });
+    }
+
+    private void showReports(Player player) {
+        if (!player.hasPermission("voicenation.staff.reports")) {
+            player.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        reports.openReports().whenComplete((open, error) -> complete(player, error, () -> {
+            if (open.isEmpty()) {
+                player.sendMessage(Text.message("<gray>There are no open reports."));
+                return;
+            }
+            open.forEach(report -> player.sendMessage(Text.message("<#FF55FF>#" + report.id() + " <dark_gray>┃ " +
+                    "<white>" + Text.escape(report.type()) + " <gray>against <white>" + Text.escape(report.targetName()) +
+                    " <gray>by <white>" + Text.escape(report.reporterName()) + " <dark_gray>┃ " +
+                    "<gray>" + Text.escape(report.reason()) + " " +
+                    "<click:run_command:'/reportreview " + report.id() + "'><#FF55FF>[Review]</#FF55FF></click>")));
+        }));
+    }
+
+    private void reviewReport(Player staff, String[] args) {
+        if (!staff.hasPermission("voicenation.staff.reports")) {
+            staff.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length != 1) {
+            staff.sendMessage(Text.message("<gray>Usage: <white>/reportreview <id>"));
+            return;
+        }
+        int reportId;
+        try {
+            reportId = Integer.parseInt(args[0]);
+        } catch (NumberFormatException exception) {
+            staff.sendMessage(Text.message("<red>Report ID must be a number."));
+            return;
+        }
+        reports.getReport(reportId).whenComplete((result, error) -> {
+            if (error != null) { error(staff, error); return; }
+            if (result.isEmpty()) {
+                staff.sendMessage(Text.message("<red>Report not found."));
+                return;
+            }
+            var report = result.get();
+            staff.sendMessage(Text.message("<#FF55FF>Report #" + report.id() + " <dark_gray>┃ <white>" +
+                    Text.escape(report.reportType()) + " <gray>" + Text.escape(report.status())));
+            staff.sendMessage(Text.message("<gray>Reporter: <white>" + Text.escape(report.reporterName()) +
+                    " <dark_gray>┃ <gray>Target: <#FF55FF>" + Text.escape(report.targetName())));
+            staff.sendMessage(Text.message("<gray>Reason: <white>" + Text.escape(report.reason()) +
+                    " <dark_gray>┃ <gray>Server: <white>" + Text.escape(report.serverName())));
+            if (report.replayId() != null && !report.replayId().isBlank()) {
+                staff.sendMessage(Text.message("<gray>Replay: <white>" + Text.escape(report.replayId())));
+            }
+            if (report.chatLog() != null && !report.chatLog().isBlank()) {
+                staff.sendMessage(Text.message("<#FF55FF>Recent chat:"));
+                for (String line : report.chatLog().split("\\R")) {
+                    staff.sendMessage(Text.message("<gray>" + Text.escape(line)));
+                }
+            }
+            if (report.status().equals("OPEN") && staff.hasPermission("voicenation.staff.punish")) {
+                staff.sendMessage(Text.message(
+                        "<click:run_command:'/punish " + Text.escape(report.targetName()) +
+                                "'><#FF55FF>[Open Punish GUI]</#FF55FF></click>"));
+            }
+        });
+    }
+
+    private void requestPunishGui(Player player, FriendManager.PlayerRecord target) {
+        boolean sent = player.getCurrentServer().map(connection -> bridge.send(connection.getServer(), "OPEN_PUNISH_GUI",
+                target == null ? "" : target.uuid().toString(),
+                target == null ? "" : target.username(),
+                player.getUniqueId().toString(),
+                player.getUsername())).orElse(false);
+        guiFallbackHelp(player, "punish", sent);
+    }
+
+    private void requestReportGui(Player player, FriendManager.PlayerRecord target) {
+        boolean sent = player.getCurrentServer().map(connection -> bridge.send(connection.getServer(), "OPEN_REPORT_GUI",
+                player.getUniqueId().toString(), player.getUsername(),
+                target == null ? "" : target.uuid().toString(),
+                target == null ? "" : target.username())).orElse(false);
+        guiFallbackHelp(player, "report", sent);
+    }
+
+    private static void guiFallbackHelp(Player player, String command, boolean sent) {
+        String syntax = command.equals("punish")
+                ? "<click:suggest_command:'/punish '><#FF55FF>[Syntax: /punish player category proof]</#FF55FF></click>"
+                : "<click:suggest_command:'/report '><#FF55FF>[Syntax: /report player CHAT|GAMEPLAY reason]</#FF55FF></click>";
+        player.sendMessage(Text.message((sent
+                ? "<gray>Opening the backend form. "
+                : "<gray>A backend form is unavailable. Use this command instead: ") + syntax));
+    }
+
+    @Override
+    public CompletableFuture<List<String>> suggestAsync(Invocation invocation) {
+        String root = invocation.alias().toLowerCase(Locale.ROOT);
+        String[] args = invocation.arguments();
+        if (root.equals("friend") || root.equals("f")) {
+            if (args.length == 1) {
+                return playerSuggestions(args[0]).thenApply(players -> combineMatches(FRIEND_SUBCOMMANDS, players, args[0]));
+            }
+            if (args.length == 2 && List.of("add", "accept", "deny", "remove", "jump").contains(args[0].toLowerCase(Locale.ROOT))) {
+                return playerSuggestions(args[1]);
+            }
+            return CompletableFuture.completedFuture(List.of());
+        }
+        if (root.equals("party") || root.equals("p")) {
+            if (args.length == 1) {
+                return playerSuggestions(args[0]).thenApply(players -> combineMatches(PARTY_SUBCOMMANDS, players, args[0]));
+            }
+            if (args.length == 2 && List.of("invite", "accept", "deny", "kick", "promote").contains(args[0].toLowerCase(Locale.ROOT))) {
+                return playerSuggestions(args[1]);
+            }
+        }
+        if ((root.equals("punish") || root.equals("checkpunish") || root.equals("report")) && args.length == 1) {
+            return playerSuggestions(args[0]);
+        }
+        if (root.equals("punish") && args.length == 2) {
+            return completedMatches(config.punishmentCategories().keySet(), args[1]);
+        }
+        if (root.equals("report") && args.length == 2) {
+            return completedMatches(List.of("CHAT", "GAMEPLAY"), args[1]);
+        }
+        return CompletableFuture.completedFuture(List.of());
+    }
+
+    private CompletableFuture<List<String>> playerSuggestions(String prefix) {
+        return friends.searchPlayers(prefix).thenApply(cached -> {
+            java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>(cached);
+            server.getAllPlayers().stream().map(Player::getUsername).filter(name -> starts(name, prefix)).forEach(names::add);
+            return matches(new ArrayList<>(names), prefix);
+        });
+    }
+
+    private static String proofButtons(String proof) {
+        String escaped = Text.escape(proof);
+        String commandArgument = proof.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", " ");
+        String open = "";
+        try {
+            java.net.URI uri = java.net.URI.create(proof);
+            if (("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null) {
+                open = "<click:open_url:'" + uri.toASCIIString().replace("'", "%27") +
+                        "'><#FF55FF>[Open]</#FF55FF></click> ";
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Non-URL proof can still be copied.
+        }
+        return open + "<click:copy_to_clipboard:'" + commandArgument + "'><gray>[Copy]</gray></click>";
+    }
+
+    private CompletableFuture<List<String>> completedMatches(Iterable<String> values, String prefix) {
+        List<String> matches = new ArrayList<>();
+        values.forEach(value -> { if (starts(value, prefix)) matches.add(value); });
+        return CompletableFuture.completedFuture(matches);
+    }
+
+    private static List<String> combineMatches(Iterable<String> subcommands, List<String> players, String prefix) {
+        java.util.LinkedHashSet<String> combined = new java.util.LinkedHashSet<>();
+        for (String subcommand : subcommands) {
+            if (starts(subcommand, prefix)) combined.add(subcommand);
+        }
+        combined.addAll(players);
+        return List.copyOf(combined);
+    }
+
+    private static List<String> matches(List<String> values, String prefix) {
+        return values.stream().filter(value -> starts(value, prefix)).toList();
+    }
+
+    private static boolean starts(String value, String prefix) {
+        return value.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT));
+    }
+
+    private static void complete(Player player, Throwable error, Runnable success) {
+        if (error != null) error(player, error);
+        else success.run();
+    }
+
+    private static void error(Player player, Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause instanceof java.util.concurrent.CompletionException) cause = cause.getCause();
+        String message = cause.getMessage() == null ? "The operation failed." : cause.getMessage();
+        player.sendMessage(Text.message("<red>" + Text.escape(message)));
+    }
+}
