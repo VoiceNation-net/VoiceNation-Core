@@ -24,14 +24,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
       - name: Run tests & build shadowJar
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew test shadowJar --no-daemon
-          else
-            gradle test shadowJar --no-daemon
-          fi
+        run: ./gradlew test shadowJar --no-daemon
 
       - name: Upload built JAR artifact
         uses: actions/upload-artifact@v4
@@ -60,7 +57,7 @@ jobs:
 
   deploy-to-pelican:
     needs: build-and-test
-    if: vars.PELICAN_PLUGIN_DIR != '' && vars.PELICAN_SERVER_ID != ''
+    if: vars.PELICAN_PLUGIN_DIR != ''
     runs-on: ubuntu-latest
     steps:
       - name: Download built JAR
@@ -88,7 +85,7 @@ jobs:
           target: "${{ vars.PELICAN_PLUGIN_DIR }}"
           strip_components: 1
 
-      - name: Fix file permissions for pterodactyl
+      - name: Fix permissions & restart server container
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -96,11 +93,5 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             chown -R pterodactyl:pterodactyl "${{ vars.PELICAN_PLUGIN_DIR }}"/*.jar
-
-      - name: Restart server via Pelican API
-        run: |
-          curl -f -X POST "${{ secrets.PELICAN_URL }}/api/client/servers/${{ vars.PELICAN_SERVER_ID }}/power" \
-            -H "Authorization: Bearer ${{ secrets.PELICAN_API_KEY }}" \
-            -H "Accept: application/json" \
-            -H "Content-Type: application/json" \
-            -d '{"signal": "restart"}'
+            CONTAINER_UUID=$(basename "$(dirname "${{ vars.PELICAN_PLUGIN_DIR }}")")
+            docker restart "$CONTAINER_UUID"
