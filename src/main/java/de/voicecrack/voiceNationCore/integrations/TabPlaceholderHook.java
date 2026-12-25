@@ -8,6 +8,7 @@ import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
+import de.voicecrack.voiceNationCore.util.Text;
 import me.neznamy.tab.api.TabAPI;
 import me.neznamy.tab.api.TabPlayer;
 import me.neznamy.tab.api.event.EventBus;
@@ -16,6 +17,10 @@ import me.neznamy.tab.api.event.player.PlayerLoadEvent;
 import me.neznamy.tab.api.event.plugin.TabLoadEvent;
 import me.neznamy.tab.api.placeholder.PlaceholderManager;
 import me.neznamy.tab.api.placeholder.PlayerPlaceholder;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.luckperms.api.LuckPermsProvider;
+import net.luckperms.api.model.user.User;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
@@ -26,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
 public final class TabPlaceholderHook implements AutoCloseable {
@@ -33,6 +39,11 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private static final int REFRESH_FAILURE_RETRY_MILLIS = 10_000;
     private static final int FRIEND_PLACEHOLDER_COUNT = 18;
     private static final String NO_FRIENDS_ONLINE = "§7No friends online";
+    private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
+    private static final LegacyComponentSerializer LEGACY_AMPERSAND =
+            LegacyComponentSerializer.legacyAmpersand();
+    private static final LegacyComponentSerializer LEGACY_SECTION =
+            LegacyComponentSerializer.legacySection();
 
     private final ProxyServer server;
     private final FriendManager friends;
@@ -43,6 +54,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private final Set<UUID> refreshInProgress = ConcurrentHashMap.newKeySet();
     private final Set<UUID> refreshAgain = ConcurrentHashMap.newKeySet();
     private final List<PlayerPlaceholder> placeholders = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean luckPermsWarningLogged = new AtomicBoolean();
     private final BiConsumer<UUID, UUID> friendChangeListener = this::onFriendshipChanged;
     private final EventHandler<PlayerLoadEvent> playerLoadHandler = event ->
             refreshFriendData(event.getPlayer().getUniqueId());
@@ -147,7 +159,12 @@ public final class TabPlaceholderHook implements AutoCloseable {
             return "";
         }
         OnlineFriend friend = onlineFriends.get(index - 1);
-        return "§d" + friend.name() + " §7(" + friend.serverName() + ")";
+        String prefix = luckPermsPrefix(friend.uuid());
+        String formattedPrefix = prefix == null || prefix.isBlank()
+                ? "<gray>"
+                : toMiniMessagePrefix(prefix);
+        return formattedPrefix + Text.escape(friend.name()) + " <dark_gray>(<gray>"
+                + Text.escape(friend.serverName()) + "<dark_gray>)";
     }
 
     private List<OnlineFriend> onlineFriends(UUID playerId) {
@@ -157,12 +174,41 @@ public final class TabPlaceholderHook implements AutoCloseable {
                 String serverName = player.getCurrentServer()
                         .map(connection -> connection.getServer().getServerInfo().getName())
                         .orElse("Unknown");
-                online.add(new OnlineFriend(player.getUsername(), serverName));
+                online.add(new OnlineFriend(friend.uuid(), player.getUsername(), serverName));
             });
         }
         online.sort(Comparator.comparing(OnlineFriend::name, String.CASE_INSENSITIVE_ORDER)
                 .thenComparing(OnlineFriend::name));
         return List.copyOf(online);
+    }
+
+    private String luckPermsPrefix(UUID playerId) {
+        if (server.getPluginManager().getPlugin("luckperms").isEmpty()) {
+            return null;
+        }
+        try {
+            User user = LuckPermsProvider.get().getUserManager().getUser(playerId);
+            if (user == null) {
+                return null;
+            }
+            return user.getCachedData().getMetaData().getPrefix();
+        } catch (RuntimeException | LinkageError exception) {
+            if (luckPermsWarningLogged.compareAndSet(false, true)) {
+                logger.warn("LuckPerms is present but friend prefixes could not be read; using the default color.",
+                        exception);
+            }
+            return null;
+        }
+    }
+
+    private static String toMiniMessagePrefix(String prefix) {
+        if (prefix.indexOf('§') >= 0) {
+            return MINI_MESSAGE.serialize(LEGACY_SECTION.deserialize(prefix));
+        }
+        if (prefix.indexOf('&') >= 0) {
+            return MINI_MESSAGE.serialize(LEGACY_AMPERSAND.deserialize(prefix));
+        }
+        return prefix;
     }
 
     private List<FriendManager.PlayerRecord> friendRecords(UUID playerId) {
@@ -312,6 +358,6 @@ public final class TabPlaceholderHook implements AutoCloseable {
         eventBus = null;
     }
 
-    private record OnlineFriend(String name, String serverName) {
+    private record OnlineFriend(UUID uuid, String name, String serverName) {
     }
 }
