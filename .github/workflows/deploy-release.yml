@@ -99,12 +99,26 @@ jobs:
           script: |
             chown -R pterodactyl:pterodactyl "${{ vars.PELICAN_PLUGIN_DIR }}"/*.jar
             CONTAINER_UUID=$(basename "$(dirname "${{ vars.PELICAN_PLUGIN_DIR }}")")
+            LOCK_FILE="/tmp/voicenation_restart_${CONTAINER_UUID}.lock"
+            NOW=$(date +%s)
+            LAST=0
+            if [ -f "$LOCK_FILE" ]; then
+              LAST=$(cat "$LOCK_FILE")
+            fi
+            if [ $((NOW - LAST)) -lt 60 ]; then
+              echo "Server wurde vor weniger als 60s neu gestartet - ueberspringe doppelten Neustart."
+              exit 0
+            fi
+            echo "$NOW" > "$LOCK_FILE"
+            sleep 5
             WINGS_TOKEN=$(grep -E "^\s*token:" /etc/pelican/config.yml | head -n 1 | awk '{print $2}' | tr -d '"'\''')
-            curl -f -s -k -X POST "https://127.0.0.1:8080/api/servers/${CONTAINER_UUID}/power" \
+            HOST_ADDR="127.0.0.1"
+            PORT_NUM="8080"
+            curl -f -s -k -X POST "https://${HOST_ADDR}:${PORT_NUM}/api/servers/${CONTAINER_UUID}/power" \
               -H "Authorization: Bearer ${WINGS_TOKEN}" \
               -H "Content-Type: application/json" \
               -d '{"action": "restart"}' || \
-            curl -f -s -X POST "http://127.0.0.1:8080/api/servers/${CONTAINER_UUID}/power" \
+            curl -f -s -X POST "http://${HOST_ADDR}:${PORT_NUM}/api/servers/${CONTAINER_UUID}/power" \
               -H "Authorization: Bearer ${WINGS_TOKEN}" \
               -H "Content-Type: application/json" \
               -d '{"action": "restart"}'
