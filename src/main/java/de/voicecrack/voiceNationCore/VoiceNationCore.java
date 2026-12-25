@@ -29,8 +29,7 @@ import java.nio.file.Path;
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
-                @Dependency(id = "carbonchat", optional = true),
-                @Dependency(id = "voicenation-discord", optional = true)
+                @Dependency(id = "carbonchat", optional = true)
         }
 )
 public class VoiceNationCore {
