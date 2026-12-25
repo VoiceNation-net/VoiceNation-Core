@@ -90,7 +90,7 @@ jobs:
           target: "${{ vars.PELICAN_PLUGIN_DIR }}"
           strip_components: 1
 
-      - name: Fix permissions & restart server container
+      - name: Fix permissions & restart server via Wings
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -99,4 +99,12 @@ jobs:
           script: |
             chown -R pterodactyl:pterodactyl "${{ vars.PELICAN_PLUGIN_DIR }}"/*.jar
             CONTAINER_UUID=$(basename "$(dirname "${{ vars.PELICAN_PLUGIN_DIR }}")")
-            docker restart "$CONTAINER_UUID"
+            WINGS_TOKEN=$(grep -E "^\s*token:" /etc/pelican/config.yml | head -n 1 | awk '{print $2}' | tr -d '"'\''')
+            curl -f -s -k -X POST "https://127.0.0.1:8080/api/servers/${CONTAINER_UUID}/power" \
+              -H "Authorization: Bearer ${WINGS_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d '{"action": "restart"}' || \
+            curl -f -s -X POST "http://127.0.0.1:8080/api/servers/${CONTAINER_UUID}/power" \
+              -H "Authorization: Bearer ${WINGS_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d '{"action": "restart"}'
