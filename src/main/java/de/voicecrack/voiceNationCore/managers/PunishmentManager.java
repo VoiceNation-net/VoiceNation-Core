@@ -2,6 +2,7 @@ package de.voicecrack.voiceNationCore.managers;
 
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import de.voicecrack.voiceNationCore.api.AuditLogEntry;
 import de.voicecrack.voiceNationCore.api.PunishmentBridgeAPI;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -34,45 +35,181 @@ public final class PunishmentManager {
     private final Database database;
     private final PluginConfig config;
     private final Logger logger;
+    private final AuditLogDispatcher auditLogs;
     private final ConcurrentMap<UUID, Punishment> activeMutes = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Object> escalationLocks = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<PunishmentBridgeAPI> punishmentBridges = new CopyOnWriteArrayList<>();
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
-    public PunishmentManager(ProxyServer server, Database database, PluginConfig config, Logger logger) {
+    public PunishmentManager(ProxyServer server, Database database, PluginConfig config, Logger logger,
+                             AuditLogDispatcher auditLogs) {
         this.server = server;
         this.database = database;
         this.config = config;
         this.logger = logger;
+        this.auditLogs = auditLogs;
     }
 
-    public CompletableFuture<AppliedPunishment> punish(Player moderator, FriendManager.PlayerRecord target, String category, String proof, String replayId) {
-        return punish(moderator.getUniqueId(), moderator.getUsername(), target, category, proof, replayId);
+    public CompletableFuture<AppliedPunishment> punish(Player moderator, FriendManager.PlayerRecord target, String category, String evidence, String replayId) {
+        return punish(moderator.getUniqueId(), moderator.getUsername(), target, category, evidence, replayId);
     }
 
     public CompletableFuture<AppliedPunishment> punish(UUID moderatorUuid, String moderatorName,
                                                        FriendManager.PlayerRecord target, String category,
-                                                       String proof, String replayId) {
+                                                       String evidence, String replayId) {
+        if (evidence == null || evidence.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
         PluginConfig.PunishmentCategory configured = config.punishmentCategories().get(category.toLowerCase());
         if (configured == null) return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown punishment category."));
+        return persistPunishment(moderatorUuid, moderatorName, target, category, configured.displayName(),
+                evidence, replayId, configured);
+    }
+
+    public CompletableFuture<AppliedPunishment> punish(UUID moderatorUuid, String moderatorName,
+                                                       FriendManager.PlayerRecord target, String category,
+                                                       String evidence, String additionalEvidence, String replayId) {
+        if (evidence == null || evidence.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
+        PluginConfig.PunishmentCategory configured = config.punishmentCategories().get(category.toLowerCase());
+        if (configured == null) return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown punishment category."));
+        return persistPunishment(moderatorUuid, moderatorName, target, category, configured.displayName(),
+                joinEvidence(evidence, additionalEvidence), replayId, configured);
+    }
+
+    private CompletableFuture<AppliedPunishment> persistPunishment(UUID moderatorUuid, String moderatorName,
+                                                                    FriendManager.PlayerRecord target, String category,
+                                                                    String reason, String evidence, String replayId,
+                                                                    PluginConfig.PunishmentCategory configured) {
         return database.transaction(connection -> {
             String lockKey = target.uuid() + ":" + category.toLowerCase();
             synchronized (escalationLocks.computeIfAbsent(lockKey, ignored -> new Object())) {
-                return createPunishment(connection, moderatorUuid, moderatorName, target, category, proof, replayId, configured);
+                return createPunishment(connection, moderatorUuid, moderatorName, target, category, reason,
+                        evidence, replayId, configured);
             }
-        }).thenApply(applied -> {
-            enforce(applied);
-            sendDiscordPunishment(applied);
-            for (PunishmentBridgeAPI api : punishmentBridges) {
-                try {
-                    api.onPunishmentApplied(applied.punishment(), applied.duration());
-                } catch (RuntimeException exception) {
-                    logger.error("A registered punishment bridge failed for punishment {}.",
-                            applied.punishment().id(), exception);
+        }).thenApply(this::completeApplied);
+    }
+
+    public CompletableFuture<AppliedPunishment> punishDirect(UUID moderatorUuid, String moderatorName,
+                                                              FriendManager.PlayerRecord target, String type,
+                                                              String duration, String categoryOrReason,
+                                                              String additionalEvidence) {
+        String normalizedType = type.toUpperCase(java.util.Locale.ROOT);
+        if (!List.of("BAN", "MUTE", "WARN").contains(normalizedType)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported punishment type."));
+        }
+        if (categoryOrReason == null || categoryOrReason.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
+        String normalizedInput = categoryOrReason.strip();
+        String categoryKey = normalizedInput.toLowerCase(java.util.Locale.ROOT);
+        PluginConfig.PunishmentCategory configured = config.punishmentCategories().get(categoryKey);
+        String category = configured == null ? "manual" : categoryKey;
+        if (configured != null && (additionalEvidence == null || additionalEvidence.isBlank())) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
+        String reason = configured == null ? "Manual" : configured.displayName();
+        String evidence = configured == null ? joinEvidence(normalizedInput, additionalEvidence) : additionalEvidence;
+        String appliedDuration = normalizedType.equals("WARN") ? "PERM" : duration;
+        if (appliedDuration == null || appliedDuration.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment duration is required."));
+        }
+        return database.transaction(connection -> {
+            long now = System.currentTimeMillis();
+            long expiresAt = expiration(now, appliedDuration);
+            String savedEvidence = evidence == null ? "" : evidence;
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO vn_punishments (target_uuid,target_name,moderator_uuid,moderator_name,category,offense_level,type,reason,proof,replay_id,created_at,expires_at,active) VALUES (?,?,?,?,?,0,?,?,?,NULL,?,?,TRUE)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                insert.setString(1, target.uuid().toString());
+                insert.setString(2, target.username());
+                insert.setString(3, moderatorUuid.toString());
+                insert.setString(4, moderatorName);
+                insert.setString(5, category);
+                insert.setString(6, normalizedType);
+                insert.setString(7, reason);
+                insert.setString(8, savedEvidence);
+                insert.setLong(9, now);
+                insert.setLong(10, expiresAt);
+                insert.executeUpdate();
+                try (ResultSet keys = insert.getGeneratedKeys()) {
+                    if (!keys.next()) throw new IllegalStateException("The database did not return a punishment ID.");
+                    Punishment punishment = new Punishment(keys.getInt(1), target.uuid(), target.username(),
+                            moderatorUuid, moderatorName, category, 0, normalizedType, reason, savedEvidence, null,
+                            now, expiresAt, true, null, null);
+                    return new AppliedPunishment(punishment, appliedDuration);
                 }
             }
-            return applied;
-        });
+        }).thenApply(this::completeApplied);
+    }
+
+    public CompletableFuture<AppliedPunishment> punishDirect(UUID moderatorUuid, String moderatorName,
+                                                              FriendManager.PlayerRecord target, String type,
+                                                              String duration, String category, String reason,
+                                                              String additionalEvidence) {
+        String normalizedType = type.toUpperCase(java.util.Locale.ROOT);
+        if (!List.of("BAN", "MUTE", "WARN").contains(normalizedType)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported punishment type."));
+        }
+        if (reason == null || reason.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
+        String categoryKey = category.toLowerCase(java.util.Locale.ROOT);
+        if (!config.punishmentCategories().containsKey(categoryKey)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown punishment category."));
+        }
+        PluginConfig.PunishmentCategory configured = config.punishmentCategories().get(categoryKey);
+        String appliedDuration = normalizedType.equals("WARN") ? "PERM" : duration;
+        if (appliedDuration == null || appliedDuration.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment duration is required."));
+        }
+        return database.transaction(connection -> {
+            long now = System.currentTimeMillis();
+            long expiresAt = expiration(now, appliedDuration);
+            String savedEvidence = joinEvidence(reason, additionalEvidence);
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO vn_punishments (target_uuid,target_name,moderator_uuid,moderator_name,category,offense_level,type,reason,proof,replay_id,created_at,expires_at,active) VALUES (?,?,?,?,?,0,?,?,?,NULL,?,?,TRUE)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                insert.setString(1, target.uuid().toString());
+                insert.setString(2, target.username());
+                insert.setString(3, moderatorUuid.toString());
+                insert.setString(4, moderatorName);
+                insert.setString(5, categoryKey);
+                insert.setString(6, normalizedType);
+                insert.setString(7, configured.displayName());
+                insert.setString(8, savedEvidence);
+                insert.setLong(9, now);
+                insert.setLong(10, expiresAt);
+                insert.executeUpdate();
+                try (ResultSet keys = insert.getGeneratedKeys()) {
+                    if (!keys.next()) throw new IllegalStateException("The database did not return a punishment ID.");
+                    Punishment punishment = new Punishment(keys.getInt(1), target.uuid(), target.username(),
+                            moderatorUuid, moderatorName, categoryKey, 0, normalizedType, configured.displayName(), savedEvidence,
+                            null, now, expiresAt, true, null, null);
+                    return new AppliedPunishment(punishment, appliedDuration);
+                }
+            }
+        }).thenApply(this::completeApplied);
+    }
+
+    private AppliedPunishment completeApplied(AppliedPunishment applied) {
+        enforce(applied);
+        sendDiscordPunishment(applied);
+        Punishment punishment = applied.punishment();
+        auditLogs.publish(new AuditLogEntry(AuditLogEntry.Action.PUNISHMENT_APPLIED,
+                punishment.moderatorName(), punishment.moderatorUuid(), punishment.targetName(),
+                punishment.targetUuid(), punishment.id(), null, punishment.category(), punishment.type(),
+                punishment.reason(), applied.duration(), punishment.evidence(), System.currentTimeMillis()));
+        for (PunishmentBridgeAPI api : punishmentBridges) {
+            try {
+                api.onPunishmentApplied(punishment, applied.duration());
+            } catch (RuntimeException exception) {
+                logger.error("A registered punishment bridge failed for punishment {}.",
+                        punishment.id(), exception);
+            }
+        }
+        return applied;
     }
 
     public void registerBridge(PunishmentBridgeAPI api) {
@@ -85,7 +222,7 @@ public final class PunishmentManager {
 
     private AppliedPunishment createPunishment(java.sql.Connection connection, UUID moderatorUuid, String moderatorName,
                                                FriendManager.PlayerRecord target, String category,
-                                               String proof, String replayId,
+                                               String reason, String evidence, String replayId,
                                                PluginConfig.PunishmentCategory configured) throws java.sql.SQLException {
             int previous;
             try (PreparedStatement count = connection.prepareStatement(
@@ -108,8 +245,8 @@ public final class PunishmentManager {
                 insert.setString(5, category.toLowerCase());
                 insert.setInt(6, level);
                 insert.setString(7, rule.type());
-                insert.setString(8, configured.displayName());
-                insert.setString(9, proof == null ? "" : proof);
+                insert.setString(8, reason);
+                insert.setString(9, evidence == null ? "" : evidence);
                 insert.setString(10, replayId);
                 insert.setLong(11, now);
                 insert.setLong(12, expiresAt);
@@ -118,7 +255,7 @@ public final class PunishmentManager {
                     if (!keys.next()) throw new IllegalStateException("The database did not return a punishment ID.");
                     Punishment punishment = new Punishment(keys.getInt(1), target.uuid(), target.username(),
                             moderatorUuid, moderatorName, category.toLowerCase(), level,
-                            rule.type(), configured.displayName(), proof == null ? "" : proof, replayId, now,
+                            rule.type(), reason, evidence == null ? "" : evidence, replayId, now,
                             expiresAt, true, null, null);
                     return new AppliedPunishment(punishment, rule.duration());
                 }
@@ -136,6 +273,20 @@ public final class PunishmentManager {
                 }
             }
             return punishments;
+        });
+    }
+
+    public CompletableFuture<List<String>> suggestActiveIds(String prefix) {
+        return database.submit(connection -> {
+            List<String> ids = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT CAST(id AS CHAR) FROM vn_punishments WHERE active=TRUE AND CAST(id AS CHAR) LIKE ? ORDER BY created_at DESC LIMIT 50")) {
+                statement.setString(1, prefix + "%");
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) ids.add(result.getString(1));
+                }
+            }
+            return ids;
         });
     }
 
@@ -188,13 +339,17 @@ public final class PunishmentManager {
     }
 
     public CompletableFuture<Void> revoke(int id, UUID moderator, String reason) {
-        return database.submit(connection -> {
-            UUID target;
-            try (PreparedStatement select = connection.prepareStatement("SELECT target_uuid FROM vn_punishments WHERE id=? AND active=TRUE")) {
+        return revoke(id, moderator, moderator.toString(), reason);
+    }
+
+    public CompletableFuture<Void> revoke(int id, UUID moderator, String moderatorName, String reason) {
+        return database.transaction(connection -> {
+            Punishment revoked;
+            try (PreparedStatement select = connection.prepareStatement("SELECT * FROM vn_punishments WHERE id=? AND active=TRUE")) {
                 select.setInt(1, id);
                 try (ResultSet result = select.executeQuery()) {
                     if (!result.next()) throw new IllegalArgumentException("No active punishment exists with that ID.");
-                    target = UUID.fromString(result.getString(1));
+                    revoked = readPunishment(result);
                 }
             }
             try (PreparedStatement update = connection.prepareStatement(
@@ -204,8 +359,12 @@ public final class PunishmentManager {
                 update.setInt(3, id);
                 update.executeUpdate();
             }
-            activeMutes.remove(target);
-            return null;
+            return revoked;
+        }).thenAccept(revoked -> {
+            activeMutes.remove(revoked.targetUuid());
+            auditLogs.publish(new AuditLogEntry(AuditLogEntry.Action.PUNISHMENT_REVOKED,
+                    moderatorName, moderator, revoked.targetName(), revoked.targetUuid(), revoked.id(), null,
+                    revoked.category(), revoked.type(), reason, null, revoked.evidence(), System.currentTimeMillis()));
         });
     }
 
@@ -213,8 +372,10 @@ public final class PunishmentManager {
         Optional<Punishment> active = activeMute(player.getUniqueId());
         if (active.isPresent()) {
             Punishment punishment = active.get();
-            player.sendMessage(Text.message("<red>You are muted for <white>" + Text.escape(punishment.reason())
-                    + "</white>. Remaining: <white>" + remaining(punishment.expiresAt()) + "</white>." ));
+            player.sendMessage(Text.message("<red>You are muted. <gray>Reason: <white>" +
+                    Text.escape(punishment.reason()) + " <dark_gray>┃ <gray>Evidence: <white>" +
+                    Text.escape(punishment.evidence()) + " <dark_gray>┃ <gray>Remaining: <white>" +
+                    remaining(punishment.expiresAt()) + "</white>."));
             return true;
         }
         return false;
@@ -229,10 +390,19 @@ public final class PunishmentManager {
         Optional<Player> target = server.getPlayer(punishment.targetUuid());
         switch (punishment.type()) {
             case "BAN" -> target.ifPresent(player -> player.disconnect(banScreen(punishment)));
-            case "MUTE" -> activeMutes.put(punishment.targetUuid(), punishment);
+            case "MUTE" -> {
+                activeMutes.put(punishment.targetUuid(), punishment);
+                target.ifPresent(player -> player.sendMessage(Text.message(
+                        "<red>You have been muted. <gray>Reason: <white>" + Text.escape(punishment.reason()) +
+                                " <dark_gray>┃ <gray>Evidence: <white>" + Text.escape(punishment.evidence()) +
+                                " <dark_gray>┃ <gray>Duration: <white>" +
+                                remaining(punishment.expiresAt()) +
+                                " <dark_gray>┃ <gray>Punishment ID: <#FF55FF>#" + punishment.id())));
+            }
             case "WARN" -> target.ifPresent(player -> {
-                player.sendMessage(Text.message("<red>WARNING <gray>Category: <white>" +
-                        Text.escape(punishment.category()) + " <dark_gray>┃ <gray>" + Text.escape(punishment.reason())));
+                player.sendMessage(Text.message("<red>WARNING <gray>Reason: <white>" +
+                        Text.escape(punishment.reason()) + " <dark_gray>┃ <gray>Evidence: <white>" +
+                        Text.escape(punishment.evidence())));
                 player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.pling"), Sound.Source.MASTER, 1f, 0.7f));
             });
             default -> logger.warn("Unknown punishment type {} for record {}", punishment.type(), punishment.id());
@@ -246,7 +416,7 @@ public final class PunishmentManager {
                 "<gray>Reason: <white>" + Text.escape(punishment.reason()) + "\n" +
                 "<gray>Duration: <white>" + duration + "\n" +
                 "<gray>Punishment ID: <white>#" + punishment.id() + "\n" +
-                (punishment.proof().isBlank() ? "" : "<gray>Proof: <white>" + Text.escape(punishment.proof()) + "\n") +
+                (punishment.evidence().isBlank() ? "" : "<gray>Evidence: <white>" + Text.escape(punishment.evidence()) + "\n") +
                 "<gray>Appeal: <#FF55FF>" + Text.escape(config.appealLink()));
     }
 
@@ -259,9 +429,17 @@ public final class PunishmentManager {
                 field("Moderator", p.moderatorName()) + "," +
                 field("Category / Level", p.category() + " / " + p.offenseLevel()) + "," +
                 field("Punishment", p.type() + " (" + applied.duration() + ")") + "," +
-                field("Reason", p.reason()) + "," + field("Proof", p.proof()) +
+                field("Reason", p.reason()) + "," + field("Evidence", p.evidence()) +
                 "]}]}";
         sendWebhook(webhook, embed);
+    }
+
+    private static String joinEvidence(String first, String second) {
+        String primary = first == null ? "" : first.strip();
+        String additional = second == null ? "" : second.strip();
+        if (primary.isEmpty()) return additional;
+        if (additional.isEmpty()) return primary;
+        return primary + "\n" + additional;
     }
 
     public void sendWebhook(String webhook, String payload) {

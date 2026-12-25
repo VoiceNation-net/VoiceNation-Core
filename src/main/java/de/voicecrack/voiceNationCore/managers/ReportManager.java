@@ -2,6 +2,7 @@ package de.voicecrack.voiceNationCore.managers;
 
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import de.voicecrack.voiceNationCore.api.AuditLogEntry;
 import de.voicecrack.voiceNationCore.api.ReportBridgeAPI;
 import de.voicecrack.voiceNationCore.api.ReportListener;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
@@ -34,10 +35,11 @@ public final class ReportManager {
     private final CopyOnWriteArrayList<ReportListener> reportListeners = new CopyOnWriteArrayList<>();
     private final PunishmentManager discord;
     private final Logger logger;
+    private final AuditLogDispatcher auditLogs;
 
     public ReportManager(ProxyServer server, Database database, PluginConfig config,
                          PluginMessageBridge bridge, ChatBufferManager chatBuffer,
-                         PunishmentManager discord, Logger logger) {
+                         PunishmentManager discord, Logger logger, AuditLogDispatcher auditLogs) {
         this.server = server;
         this.database = database;
         this.config = config;
@@ -45,6 +47,7 @@ public final class ReportManager {
         this.chatBuffer = chatBuffer;
         this.discord = discord;
         this.logger = logger;
+        this.auditLogs = auditLogs;
     }
 
     public void registerBridge(ReportBridgeAPI api) { reportBridges.addIfAbsent(api); }
@@ -122,6 +125,29 @@ public final class ReportManager {
         });
     }
 
+    public CompletableFuture<Boolean> updateDiscordMessageId(int reportId, String discordMessageId) {
+        if (reportId <= 0) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Report ID must be positive."));
+        }
+        if (discordMessageId == null || discordMessageId.isBlank()) {
+            return CompletableFuture.failedFuture(
+                    new IllegalArgumentException("Discord message ID must contain between 1 and 64 characters."));
+        }
+        String normalizedMessageId = discordMessageId.strip();
+        if (normalizedMessageId.length() > 64) {
+            return CompletableFuture.failedFuture(
+                    new IllegalArgumentException("Discord message ID must contain between 1 and 64 characters."));
+        }
+        return database.submit(connection -> {
+            try (PreparedStatement update = connection.prepareStatement(
+                    "UPDATE vn_reports SET discord_message_id=? WHERE id=?")) {
+                update.setString(1, normalizedMessageId);
+                update.setInt(2, reportId);
+                return update.executeUpdate() > 0;
+            }
+        });
+    }
+
     public CompletableFuture<Optional<ReportData>> resolveOpenReport(int reportId, String status, String handledBy) {
         if (!status.equals("ACCEPTED") && !status.equals("DENIED")) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid report resolution status."));
@@ -140,6 +166,26 @@ public final class ReportManager {
                     return result.next() ? Optional.of(readReportData(result)) : Optional.empty();
                 }
             }
+        });
+    }
+
+    public CompletableFuture<Boolean> acceptReport(int reportId, String handledBy) {
+        return resolveOpenReport(reportId, "ACCEPTED", handledBy).thenApply(resolved -> {
+            resolved.ifPresent(report -> {
+                notifyResolved(report);
+                publishAuditAction(report, AuditLogEntry.Action.REPORT_ACCEPTED);
+            });
+            return resolved.isPresent();
+        });
+    }
+
+    public CompletableFuture<Boolean> denyReport(int reportId, String handledBy) {
+        return resolveOpenReport(reportId, "DENIED", handledBy).thenApply(resolved -> {
+            resolved.ifPresent(report -> {
+                notifyResolved(report);
+                publishAuditAction(report, AuditLogEntry.Action.REPORT_DENIED);
+            });
+            return resolved.isPresent();
         });
     }
 
@@ -163,6 +209,12 @@ public final class ReportManager {
                 logger.error("A registered report listener failed while resolving report {}.", report.id(), exception);
             }
         }
+    }
+
+    public void publishAuditAction(ReportData report, AuditLogEntry.Action action) {
+        auditLogs.publish(new AuditLogEntry(action, report.handledBy(), null, report.targetName(),
+                report.targetUuid(), null, report.id(), null, null, report.reason(), null, null,
+                System.currentTimeMillis()));
     }
 
     public CompletableFuture<List<Report>> openReports() {

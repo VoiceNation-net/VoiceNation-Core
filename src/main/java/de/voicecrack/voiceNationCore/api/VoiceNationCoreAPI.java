@@ -1,6 +1,7 @@
 package de.voicecrack.voiceNationCore.api;
 
 import de.voicecrack.voiceNationCore.managers.FriendManager;
+import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
@@ -19,12 +20,15 @@ public final class VoiceNationCoreAPI {
     private final PartyManager parties;
     private final PunishmentManager punishments;
     private final ReportManager reports;
+    private final AuditLogDispatcher auditLogs;
 
-    public VoiceNationCoreAPI(FriendManager friends, PartyManager parties, PunishmentManager punishments, ReportManager reports) {
+    public VoiceNationCoreAPI(FriendManager friends, PartyManager parties, PunishmentManager punishments,
+                              ReportManager reports, AuditLogDispatcher auditLogs) {
         this.friends = friends;
         this.parties = parties;
         this.punishments = punishments;
         this.reports = reports;
+        this.auditLogs = auditLogs;
         instance = this;
     }
 
@@ -65,12 +69,32 @@ public final class VoiceNationCoreAPI {
         reports.unregisterListener(listener);
     }
 
+    public void registerAuditLogListener(AuditLogListener listener) {
+        auditLogs.register(listener);
+    }
+
+    public void unregisterAuditLogListener(AuditLogListener listener) {
+        auditLogs.unregister(listener);
+    }
+
     public CompletableFuture<Optional<ReportData>> getReport(int reportId) {
         return reports.getReport(reportId);
     }
 
+    public CompletableFuture<Boolean> updateDiscordMessageId(int reportId, String discordMessageId) {
+        return reports.updateDiscordMessageId(reportId, discordMessageId);
+    }
+
     public CompletableFuture<PunishmentResult> acceptReportAndPunish(int reportId, String category, String handledBy) {
+        return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+    }
+
+    public CompletableFuture<PunishmentResult> acceptReportAndPunish(int reportId, String category,
+                                                                      String evidence, String handledBy) {
         validateHandledBy(handledBy);
+        if (evidence == null || evidence.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        }
         return reports.resolveOpenReport(reportId, "ACCEPTED", handledBy).thenCompose(resolved -> {
             if (resolved.isEmpty()) {
                 return CompletableFuture.failedFuture(new IllegalArgumentException("Report was not found or is already resolved."));
@@ -78,10 +102,12 @@ public final class VoiceNationCoreAPI {
             ReportData report = resolved.get();
             FriendManager.PlayerRecord target = new FriendManager.PlayerRecord(
                     report.targetUuid(), report.targetName(), report.targetName().startsWith("."));
+            String reportEvidence = evidence.strip() + " (Report #" + reportId + ")";
             return punishments.punish(DISCORD_MODERATOR_UUID, handledBy, target, category,
-                            "Report #" + reportId, report.replayId())
+                            reportEvidence, report.replayId())
                     .thenApply(applied -> {
                         reports.notifyResolved(report);
+                        reports.publishAuditAction(report, AuditLogEntry.Action.REPORT_ACCEPTED);
                         return new PunishmentResult(report, applied.punishment(), applied.duration());
                     })
                     .exceptionallyCompose(error -> reports.reopenAcceptedReport(reportId, handledBy)
@@ -91,10 +117,7 @@ public final class VoiceNationCoreAPI {
 
     public CompletableFuture<Boolean> denyReport(int reportId, String handledBy) {
         validateHandledBy(handledBy);
-        return reports.resolveOpenReport(reportId, "DENIED", handledBy).thenApply(resolved -> {
-            resolved.ifPresent(reports::notifyResolved);
-            return resolved.isPresent();
-        });
+        return reports.denyReport(reportId, handledBy);
     }
 
     private static void validateHandledBy(String handledBy) {

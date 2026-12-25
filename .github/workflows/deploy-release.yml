@@ -1,0 +1,106 @@
+name: Build, Release & Deploy
+
+on:
+  push:
+    branches: [ "master", "main" ]
+    tags: [ "v*" ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run tests & build shadowJar
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew test shadowJar --no-daemon
+          else
+            gradle test shadowJar --no-daemon
+          fi
+
+      - name: Upload built JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-jar
+          path: |
+            build/libs/*.jar
+            !build/libs/*-plain.jar
+
+  github-release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-jar
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*.jar
+
+  deploy-to-pelican:
+    needs: build-and-test
+    if: vars.PELICAN_PLUGIN_DIR != '' && vars.PELICAN_SERVER_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-jar
+          path: dist
+
+      - name: Remove old plugin JAR on server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            rm -f "${{ vars.PELICAN_PLUGIN_DIR }}/${{ github.event.repository.name }}"-*.jar
+
+      - name: Upload new plugin JAR via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: "dist/*.jar"
+          target: "${{ vars.PELICAN_PLUGIN_DIR }}"
+          strip_components: 1
+
+      - name: Fix file permissions for pterodactyl
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            chown -R pterodactyl:pterodactyl "${{ vars.PELICAN_PLUGIN_DIR }}"/*.jar
+
+      - name: Restart server via Pelican API
+        run: |
+          curl -f -X POST "${{ secrets.PELICAN_URL }}/api/client/servers/${{ vars.PELICAN_SERVER_ID }}/power" \
+            -H "Authorization: Bearer ${{ secrets.PELICAN_API_KEY }}" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d '{"signal": "restart"}'

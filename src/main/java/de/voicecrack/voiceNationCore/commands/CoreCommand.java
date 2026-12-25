@@ -23,6 +23,8 @@ import java.util.concurrent.CompletableFuture;
 public final class CoreCommand implements SimpleCommand {
     private static final List<String> FRIEND_SUBCOMMANDS = List.of("add", "accept", "deny", "remove", "list", "jump");
     private static final List<String> PARTY_SUBCOMMANDS = List.of("invite", "accept", "deny", "kick", "promote", "leave", "list", "private");
+    private static final List<String> DIRECT_PUNISHMENT_DURATIONS =
+            List.of("30m", "2h", "1d", "7d", "14d", "30d", "PERM");
     private final ProxyServer server;
     private final PluginConfig config;
     private final FriendManager friends;
@@ -43,6 +45,19 @@ public final class CoreCommand implements SimpleCommand {
     }
 
     @Override
+    public boolean hasPermission(Invocation invocation) {
+        return switch (invocation.alias().toLowerCase(Locale.ROOT)) {
+            case "punish" -> invocation.source().hasPermission("voicenation.staff.punish");
+            case "checkpunish" -> invocation.source().hasPermission("voicenation.staff.check");
+            case "unpunish" -> invocation.source().hasPermission("voicenation.staff.unpunish");
+            case "reportreview", "reports" -> invocation.source().hasPermission("voicenation.staff.reports");
+            case "reportdeny", "reportaccept" -> invocation.source().hasPermission("voicenation.staff.punish");
+            case "ban", "mute", "warn" -> invocation.source().hasPermission("voicenation.staff.directpunish");
+            default -> true;
+        };
+    }
+
+    @Override
     public void execute(Invocation invocation) {
         CommandSource source = invocation.source();
         String root = invocation.alias().toLowerCase(Locale.ROOT);
@@ -60,9 +75,12 @@ public final class CoreCommand implements SimpleCommand {
                 case "punish" -> punish(player, args);
                 case "checkpunish" -> checkPunish(player, args);
                 case "unpunish" -> unpunish(player, args);
+                case "ban", "mute", "warn" -> directPunish(player, root, args);
                 case "report" -> report(player, args);
                 case "reports" -> showReports(player);
                 case "reportreview" -> reviewReport(player, args);
+                case "reportdeny" -> denyReport(player, args);
+                case "reportaccept" -> acceptReport(player, args);
                 default -> player.sendMessage(Text.message("<red>Unknown command."));
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
@@ -249,6 +267,16 @@ public final class CoreCommand implements SimpleCommand {
             requestPunishGui(moderator, null);
             return;
         }
+        if (args.length == 2 && args[1].startsWith("report:")) {
+            try {
+                int reportId = Integer.parseInt(args[1].substring("report:".length()));
+                if (reportId <= 0) throw new NumberFormatException();
+                requestReportPunishGui(moderator, reportId);
+            } catch (NumberFormatException exception) {
+                moderator.sendMessage(Text.message("<red>Report ID must be a positive number."));
+            }
+            return;
+        }
         friends.findPlayer(args[0]).whenComplete((target, error) -> {
             if (error != null) { error(moderator, error); return; }
             if (target.isEmpty()) {
@@ -260,8 +288,21 @@ public final class CoreCommand implements SimpleCommand {
                 return;
             }
             String category = args[1].toLowerCase(Locale.ROOT);
-            String proof = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : "";
-            punishments.punish(moderator, target.get(), category, proof, null).whenComplete((applied, punishError) ->
+            if (!config.punishmentCategories().containsKey(category)) {
+                moderator.sendMessage(Text.message("<red>Unknown punishment category."));
+                return;
+            }
+            if (args.length == 2) {
+                requestPunishReasonGui(moderator, target.get(), category);
+                return;
+            }
+            String reason = String.join(" ", Arrays.copyOfRange(args, 2, args.length)).strip();
+            if (reason.isBlank()) {
+                requestPunishReasonGui(moderator, target.get(), category);
+                return;
+            }
+            punishments.punish(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+                    category, reason, null).whenComplete((applied, punishError) ->
                     complete(moderator, punishError, () -> moderator.sendMessage(Text.message("<green>Applied <white>" +
                             applied.punishment().type() + "</white> punishment <#FF55FF>#" + applied.punishment().id() +
                             " <gray>(level " + applied.punishment().offenseLevel() + ")."))));
@@ -289,11 +330,12 @@ public final class CoreCommand implements SimpleCommand {
                 history.forEach(punishment -> {
                     String status = punishment.revokedBy() != null ? "REVOKED" :
                             !punishment.active() || (punishment.expiresAt() != 0 && punishment.expiresAt() <= System.currentTimeMillis()) ? "EXPIRED" : "ACTIVE";
-                    String proof = punishment.proof().isBlank() ? "None" : proofButtons(punishment.proof());
-                    moderator.sendMessage(Text.message("<gray>#" + punishment.id() + " <dark_gray>┃ <white>" +
-                            Text.escape(punishment.category()) + " <gray>Lv." + punishment.offenseLevel() + " " +
+                    String evidence = punishment.evidence().isBlank() ? "None" : evidenceButtons(punishment.evidence());
+                    moderator.sendMessage(Text.message("<gray>#" + punishment.id() + " <dark_gray>┃ " +
+                            "<gray>Reason: <white>" + Text.escape(punishment.reason()) + " " +
+                            "<gray>Evidence: <white>" + evidence + " <gray>Lv." + punishment.offenseLevel() + " " +
                             punishment.type() + " <dark_gray>┃ <gray>" + PunishmentManager.remaining(punishment.expiresAt()) +
-                            " <dark_gray>┃ <gray>by " + Text.escape(punishment.moderatorName()) + " " + proof +
+                            " <dark_gray>┃ <gray>by " + Text.escape(punishment.moderatorName()) +
                             " <dark_gray>┃ <" + (status.equals("ACTIVE") ? "green" : status.equals("EXPIRED") ? "gray" : "red") +
                             ">" + status + "</" + (status.equals("ACTIVE") ? "green" : status.equals("EXPIRED") ? "gray" : "red") + ">"));
                 });
@@ -313,15 +355,63 @@ public final class CoreCommand implements SimpleCommand {
         try {
             int id = Integer.parseInt(args[0]);
             String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
-            punishments.revoke(id, moderator.getUniqueId(), reason).whenComplete((ignored, error) ->
+            punishments.revoke(id, moderator.getUniqueId(), moderator.getUsername(), reason).whenComplete((ignored, error) ->
                     complete(moderator, error, () -> moderator.sendMessage(Text.message("<green>Punishment <white>#" + id + "</white> revoked."))));
         } catch (NumberFormatException exception) {
             moderator.sendMessage(Text.message("<red>Punishment ID must be a number."));
         }
     }
 
+    private void directPunish(Player moderator, String type, String[] args) {
+        boolean warning = type.equals("warn");
+        int categoryIndex = warning ? 1 : 2;
+        if (args.length <= categoryIndex) {
+            String usage = warning
+                    ? "/warn <player> <category> <reason>"
+                    : "/" + type + " <player> <duration|PERM> <category> <reason>";
+            moderator.sendMessage(Text.message("<gray>Usage: <white>" + usage));
+            return;
+        }
+        String duration = warning ? "PERM" : args[1];
+        String categoryOrReason = args[categoryIndex];
+        String categoryKey = categoryOrReason.toLowerCase(Locale.ROOT);
+        boolean categoryConfigured = config.punishmentCategories().containsKey(categoryKey);
+        String reason = categoryConfigured && args.length > categoryIndex + 1
+                ? String.join(" ", Arrays.copyOfRange(args, categoryIndex + 1, args.length)).strip()
+                : categoryConfigured ? "" : String.join(" ", Arrays.copyOfRange(args, categoryIndex, args.length)).strip();
+        friends.findPlayer(args[0]).whenComplete((target, lookupError) -> {
+            if (lookupError != null) {
+                error(moderator, lookupError);
+                return;
+            }
+            if (target.isEmpty()) {
+                moderator.sendMessage(Text.message("<red>Player was not found."));
+                return;
+            }
+            if (reason.isBlank() && categoryConfigured) {
+                requestDirectPunishReasonGui(moderator, type, duration, categoryKey, target.get().username());
+                return;
+            }
+            if (categoryConfigured) {
+                punishments.punishDirect(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+                                type, duration, categoryKey, reason)
+                        .whenComplete((applied, punishError) -> complete(moderator, punishError, () ->
+                                moderator.sendMessage(Text.message("<green>Applied <white>" +
+                                        applied.punishment().type() + "</white> punishment <#FF55FF>#" +
+                                        applied.punishment().id() + " <gray>(manual direct punishment)."))));
+                return;
+            }
+            punishments.punishDirect(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+                            type, duration, reason, "")
+                    .whenComplete((applied, punishError) -> complete(moderator, punishError, () ->
+                            moderator.sendMessage(Text.message("<green>Applied <white>" +
+                                    applied.punishment().type() + "</white> punishment <#FF55FF>#" +
+                                    applied.punishment().id() + " <gray>(manual direct punishment)."))));
+        });
+    }
+
     private void report(Player reporter, String[] args) {
-        if (args.length < 1) {
+        if (args.length == 0) {
             requestReportGui(reporter, null);
             return;
         }
@@ -336,18 +426,14 @@ public final class CoreCommand implements SimpleCommand {
             });
             return;
         }
-        String type = args.length > 1 && (args[1].equalsIgnoreCase("CHAT") || args[1].equalsIgnoreCase("GAMEPLAY"))
-                ? args[1].toUpperCase(Locale.ROOT) : "CHAT";
-        int reasonIndex = args.length > 1 && (args[1].equalsIgnoreCase("CHAT") || args[1].equalsIgnoreCase("GAMEPLAY")) ? 2 : 1;
-        if (args.length <= reasonIndex) {
-            friends.findPlayer(args[0]).whenComplete((target, error) -> {
-                if (error != null) { error(reporter, error); return; }
-                if (target.isEmpty()) reporter.sendMessage(Text.message("<red>Player was not found."));
-                else requestReportGui(reporter, target.get());
-            });
+        String type = args[1].toUpperCase(Locale.ROOT);
+        if (!type.equals("CHAT") && !type.equals("GAMEPLAY")) {
+            reporter.sendMessage(Text.message("<gray>Usage: <white>/report <player> <CHAT|GAMEPLAY> [reason]"));
             return;
         }
-        String reason = args.length > reasonIndex ? String.join(" ", Arrays.copyOfRange(args, reasonIndex, args.length)) : "No reason provided";
+        String reason = args.length > 2
+                ? String.join(" ", Arrays.copyOfRange(args, 2, args.length))
+                : "No additional reason provided";
         friends.findPlayer(args[0]).whenComplete((target, error) -> {
             if (error != null) { error(reporter, error); return; }
             if (target.isEmpty()) { reporter.sendMessage(Text.message("<red>Player was not found.")); return; }
@@ -385,15 +471,27 @@ public final class CoreCommand implements SimpleCommand {
             staff.sendMessage(Text.message("<red>You do not have permission to use this command."));
             return;
         }
-        if (args.length != 1) {
-            staff.sendMessage(Text.message("<gray>Usage: <white>/reportreview <id>"));
+        if (args.length < 1 || args.length > 2 || (args.length == 2 && !args[1].equalsIgnoreCase("deny"))) {
+            staff.sendMessage(Text.message("<gray>Usage: <white>/reportreview <id> [deny]"));
             return;
         }
-        int reportId;
+        if (args.length == 2) {
+            if (!staff.hasPermission("voicenation.staff.punish")) {
+                staff.sendMessage(Text.message("<red>You do not have permission to deny reports."));
+                return;
+            }
+            denyReportById(staff, args[0]);
+            return;
+        }
+        final int reportId;
         try {
-            reportId = Integer.parseInt(args[0]);
+            reportId = Integer.parseInt(args[0].trim());
         } catch (NumberFormatException exception) {
             staff.sendMessage(Text.message("<red>Report ID must be a number."));
+            return;
+        }
+        if (reportId <= 0) {
+            staff.sendMessage(Text.message("<red>Report ID must be a positive number."));
             return;
         }
         reports.getReport(reportId).whenComplete((result, error) -> {
@@ -403,6 +501,17 @@ public final class CoreCommand implements SimpleCommand {
                 return;
             }
             var report = result.get();
+            if (!report.status().equals("OPEN")) {
+                reportAlreadyHandled(staff, report.id(), report.handledBy());
+                return;
+            }
+            boolean reviewGuiSent = staff.getCurrentServer().map(connection ->
+                    bridge.send(connection.getServer(), "OPEN_REPORT_REVIEW_GUI",
+                            staff.getUniqueId().toString(), staff.getUsername(),
+                            Integer.toString(report.id()), report.targetName())).orElse(false);
+            if (!reviewGuiSent) {
+                staff.sendMessage(Text.message("<gray>The backend report review GUI is unavailable."));
+            }
             staff.sendMessage(Text.message("<#FF55FF>Report #" + report.id() + " <dark_gray>┃ <white>" +
                     Text.escape(report.reportType()) + " <gray>" + Text.escape(report.status())));
             staff.sendMessage(Text.message("<gray>Reporter: <white>" + Text.escape(report.reporterName()) +
@@ -420,33 +529,140 @@ public final class CoreCommand implements SimpleCommand {
             }
             if (report.status().equals("OPEN") && staff.hasPermission("voicenation.staff.punish")) {
                 staff.sendMessage(Text.message(
-                        "<click:run_command:'/punish " + Text.escape(report.targetName()) +
+                        "<click:run_command:'/punish " + Text.escape(report.targetName()) + " report:" + report.id() +
                                 "'><#FF55FF>[Open Punish GUI]</#FF55FF></click>"));
             }
         });
     }
 
+    private void denyReport(Player staff, String[] args) {
+        if (!staff.hasPermission("voicenation.staff.punish")) {
+            staff.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length != 1) {
+            staff.sendMessage(Text.message("<gray>Usage: <white>/reportdeny <id>"));
+            return;
+        }
+        denyReportById(staff, args[0]);
+    }
+
+    private void denyReportById(Player staff, String rawId) {
+        final int reportId;
+        try {
+            reportId = Integer.parseInt(rawId.trim());
+        } catch (NumberFormatException exception) {
+            staff.sendMessage(Text.message("<red>Report ID must be a number."));
+            return;
+        }
+        if (reportId <= 0) {
+            staff.sendMessage(Text.message("<red>Report ID must be a positive number."));
+            return;
+        }
+        reports.denyReport(reportId, staff.getUsername()).whenComplete((denied, error) ->
+                complete(staff, error, () -> staff.sendMessage(Text.message(denied
+                        ? "<green>Report <white>#" + reportId + "</white> denied."
+                        : "<red>Report not found or already resolved."))));
+    }
+
+    private void acceptReport(Player staff, String[] args) {
+        if (!staff.hasPermission("voicenation.staff.punish")) {
+            staff.sendMessage(Text.message("<red>You do not have permission to use this command."));
+            return;
+        }
+        if (args.length != 1) {
+            staff.sendMessage(Text.message("<gray>Usage: <white>/reportaccept <id>"));
+            return;
+        }
+        final int reportId;
+        try {
+            reportId = Integer.parseInt(args[0].trim());
+        } catch (NumberFormatException exception) {
+            staff.sendMessage(Text.message("<red>Report ID must be a number."));
+            return;
+        }
+        if (reportId <= 0) {
+            staff.sendMessage(Text.message("<red>Report ID must be a positive number."));
+            return;
+        }
+        reports.acceptReport(reportId, staff.getUsername()).whenComplete((accepted, error) ->
+                complete(staff, error, () -> staff.sendMessage(Text.message(accepted
+                        ? "<green>Report <white>#" + reportId + "</white> accepted."
+                        : "<red>Report not found or already resolved."))));
+    }
+
     private void requestPunishGui(Player player, FriendManager.PlayerRecord target) {
-        boolean sent = player.getCurrentServer().map(connection -> bridge.send(connection.getServer(), "OPEN_PUNISH_GUI",
-                target == null ? "" : target.uuid().toString(),
-                target == null ? "" : target.username(),
-                player.getUniqueId().toString(),
-                player.getUsername())).orElse(false);
+        sendPunishGui(player, target == null ? "" : target.uuid().toString(),
+                target == null ? "" : target.username(), null);
+    }
+
+    private void requestReportPunishGui(Player player, int reportId) {
+        reports.getReport(reportId).whenComplete((result, error) -> {
+            if (error != null) {
+                error(player, error);
+                return;
+            }
+            if (result.isEmpty()) {
+                player.sendMessage(Text.message("<red>Report not found."));
+                return;
+            }
+            var report = result.get();
+            if (!report.status().equals("OPEN")) {
+                reportAlreadyHandled(player, report.id(), report.handledBy());
+                return;
+            }
+            sendPunishGui(player, report.targetUuid().toString(), report.targetName(), report.id());
+        });
+    }
+
+    private void sendPunishGui(Player player, String targetUuid, String targetName, Integer reportId) {
+        String[] values = reportId == null
+                ? new String[]{player.getUniqueId().toString(), player.getUsername(), targetUuid, targetName}
+                : new String[]{player.getUniqueId().toString(), player.getUsername(), targetUuid, targetName,
+                        Integer.toString(reportId)};
+        boolean sent = player.getCurrentServer().map(connection ->
+                bridge.send(connection.getServer(), "OPEN_PUNISH_GUI", values)).orElse(false);
         guiFallbackHelp(player, "punish", sent);
     }
 
-    private void requestReportGui(Player player, FriendManager.PlayerRecord target) {
-        boolean sent = player.getCurrentServer().map(connection -> bridge.send(connection.getServer(), "OPEN_REPORT_GUI",
-                player.getUniqueId().toString(), player.getUsername(),
-                target == null ? "" : target.uuid().toString(),
-                target == null ? "" : target.username())).orElse(false);
-        guiFallbackHelp(player, "report", sent);
+    private void requestPunishReasonGui(Player player, FriendManager.PlayerRecord target, String category) {
+        boolean sent = player.getCurrentServer().map(connection ->
+                bridge.send(connection.getServer(), "OPEN_PUNISH_REASON_GUI",
+                        player.getUniqueId().toString(), player.getUsername(), target.username(), category))
+                .orElse(false);
+        player.sendMessage(Text.message(sent
+                ? "<gray>Opening the backend form to enter the punishment reason."
+                : "<red>The backend reason form is unavailable; include a reason in the command."));
+    }
+
+    private void requestDirectPunishReasonGui(Player player, String type, String duration, String category,
+                                               String targetName) {
+        boolean sent = player.getCurrentServer().map(connection ->
+                bridge.send(connection.getServer(), "OPEN_DIRECT_PUNISH_REASON_GUI",
+                        player.getUniqueId().toString(), player.getUsername(), targetName,
+                        type.toUpperCase(Locale.ROOT), duration, category)).orElse(false);
+        player.sendMessage(Text.message(sent
+                ? "<gray>Opening the backend form to enter the punishment reason."
+                : "<red>The backend reason form is unavailable; include a reason in the command."));
+    }
+
+    private static void reportAlreadyHandled(Player player, int reportId, String handledBy) {
+        player.sendMessage(Text.message("<red>Report #" + reportId + " has already been handled by " +
+                Text.escape(handledBy == null || handledBy.isBlank() ? "unknown" : handledBy) + "."));
+    }
+
+    private void requestReportGui(Player reporterPlayer, FriendManager.PlayerRecord target) {
+        boolean sent = reporterPlayer.getCurrentServer().map(connection -> bridge.send(connection.getServer(), "OPEN_REPORT_GUI",
+                reporterPlayer.getUniqueId().toString(), reporterPlayer.getUsername(),
+                target == null ? "" : target.username(),
+                target == null ? "" : target.uuid().toString())).orElse(false);
+        guiFallbackHelp(reporterPlayer, "report", sent);
     }
 
     private static void guiFallbackHelp(Player player, String command, boolean sent) {
         String syntax = command.equals("punish")
-                ? "<click:suggest_command:'/punish '><#FF55FF>[Syntax: /punish player category proof]</#FF55FF></click>"
-                : "<click:suggest_command:'/report '><#FF55FF>[Syntax: /report player CHAT|GAMEPLAY reason]</#FF55FF></click>";
+                ? "<click:suggest_command:'/punish '><#FF55FF>[Syntax: /punish player category reason]</#FF55FF></click>"
+                : "<click:suggest_command:'/report '><#FF55FF>[Syntax: /report player CHAT|GAMEPLAY [reason]]</#FF55FF></click>";
         player.sendMessage(Text.message((sent
                 ? "<gray>Opening the backend form. "
                 : "<gray>A backend form is unavailable. Use this command instead: ") + syntax));
@@ -454,8 +670,10 @@ public final class CoreCommand implements SimpleCommand {
 
     @Override
     public CompletableFuture<List<String>> suggestAsync(Invocation invocation) {
+        if (!hasPermission(invocation)) return CompletableFuture.completedFuture(List.of());
         String root = invocation.alias().toLowerCase(Locale.ROOT);
-        String[] args = invocation.arguments();
+        String[] invocationArgs = invocation.arguments();
+        String[] args = invocationArgs.length == 0 ? new String[]{""} : invocationArgs;
         if (root.equals("friend") || root.equals("f")) {
             if (args.length == 1) {
                 return playerSuggestions(args[0]).thenApply(players -> combineMatches(FRIEND_SUBCOMMANDS, players, args[0]));
@@ -476,11 +694,28 @@ public final class CoreCommand implements SimpleCommand {
         if ((root.equals("punish") || root.equals("checkpunish") || root.equals("report")) && args.length == 1) {
             return playerSuggestions(args[0]);
         }
+        if (root.equals("unpunish") && args.length == 1) {
+            return punishments.suggestActiveIds(args[0]).thenApply(ids -> matches(ids, args[0]));
+        }
+        if (List.of("ban", "mute", "warn").contains(root) && args.length == 1) {
+            return playerSuggestions(args[0]);
+        }
+        if ((root.equals("ban") || root.equals("mute")) && args.length == 2) {
+            return completedMatches(DIRECT_PUNISHMENT_DURATIONS, args[1]);
+        }
+        if (List.of("ban", "mute").contains(root) && args.length == 3
+                || root.equals("warn") && args.length == 2) {
+            return completedMatches(config.punishmentCategories().keySet(), args[args.length - 1]);
+        }
         if (root.equals("punish") && args.length == 2) {
             return completedMatches(config.punishmentCategories().keySet(), args[1]);
         }
         if (root.equals("report") && args.length == 2) {
             return completedMatches(List.of("CHAT", "GAMEPLAY"), args[1]);
+        }
+        if (root.equals("reportreview") && args.length == 1) {
+            return reports.openReports().thenApply(open -> matches(
+                    open.stream().map(report -> Integer.toString(report.id())).toList(), args[0]));
         }
         return CompletableFuture.completedFuture(List.of());
     }
@@ -493,12 +728,11 @@ public final class CoreCommand implements SimpleCommand {
         });
     }
 
-    private static String proofButtons(String proof) {
-        String escaped = Text.escape(proof);
-        String commandArgument = proof.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", " ");
+    private static String evidenceButtons(String evidence) {
+        String commandArgument = evidence.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", " ");
         String open = "";
         try {
-            java.net.URI uri = java.net.URI.create(proof);
+            java.net.URI uri = java.net.URI.create(evidence);
             if (("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                     && uri.getHost() != null) {
                 open = "<click:open_url:'" + uri.toASCIIString().replace("'", "%27") +

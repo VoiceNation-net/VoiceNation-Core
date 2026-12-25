@@ -8,6 +8,7 @@ import com.velocitypowered.api.plugin.Dependency;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import de.voicecrack.voiceNationCore.commands.CoreCommand;
+import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
 import de.voicecrack.voiceNationCore.listeners.CoreListener;
@@ -76,10 +77,11 @@ public class VoiceNationCore {
         bridge = new PluginMessageBridge(server, CHANNEL);
         friendManager = new FriendManager(server, database);
         partyManager = new PartyManager(server, bridge, config);
-        punishmentManager = new PunishmentManager(server, database, config, logger);
-        reportManager = new ReportManager(server, database, config, bridge, chatBuffer, punishmentManager, logger);
+        AuditLogDispatcher auditLogs = new AuditLogDispatcher(logger);
+        punishmentManager = new PunishmentManager(server, database, config, logger, auditLogs);
+        reportManager = new ReportManager(server, database, config, bridge, chatBuffer, punishmentManager, logger, auditLogs);
         api = new de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI(
-                friendManager, partyManager, punishmentManager, reportManager
+                friendManager, partyManager, punishmentManager, reportManager, auditLogs
         );
 
         server.getChannelRegistrar().register(CHANNEL);
@@ -96,9 +98,14 @@ public class VoiceNationCore {
         server.getCommandManager().register("punish", command);
         server.getCommandManager().register("checkpunish", command);
         server.getCommandManager().register("unpunish", command);
+        server.getCommandManager().register("ban", command);
+        server.getCommandManager().register("mute", command);
+        server.getCommandManager().register("warn", command);
         server.getCommandManager().register("report", command);
         server.getCommandManager().register("reports", command);
         server.getCommandManager().register("reportreview", command);
+        server.getCommandManager().register("reportdeny", command);
+        server.getCommandManager().register("reportaccept", command);
         logger.info("VoiceNation-Core initialized.");
     }
 
