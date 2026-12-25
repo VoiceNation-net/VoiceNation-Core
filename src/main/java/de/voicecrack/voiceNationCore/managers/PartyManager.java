@@ -15,6 +15,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class PartyManager {
+    public static final int MAX_PARTY_SIZE = 4;
+
     public static final class Party {
         private UUID leader;
         private final Set<UUID> members = ConcurrentHashMap.newKeySet();
@@ -40,6 +42,8 @@ public final class PartyManager {
     }
 
     public Optional<Party> party(UUID member) { return Optional.ofNullable(parties.get(member)); }
+    public int maxPartySize() { return MAX_PARTY_SIZE; }
+
     public synchronized Party getOrCreate(UUID leader) {
         Party existing = parties.get(leader);
         return existing != null ? existing : create(leader);
@@ -54,6 +58,9 @@ public final class PartyManager {
         Party party = getOrCreate(inviter);
         if (!party.leader.equals(inviter)) throw new IllegalStateException("Only the party leader can invite players.");
         if (parties.containsKey(target)) throw new IllegalStateException("That player is already in a party.");
+        if (party.members.size() + party.invites.size() >= MAX_PARTY_SIZE) {
+            throw new IllegalStateException("Your party is full.");
+        }
         party.invites.add(target);
     }
 

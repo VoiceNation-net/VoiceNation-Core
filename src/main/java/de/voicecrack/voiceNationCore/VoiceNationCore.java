@@ -11,6 +11,7 @@ import de.voicecrack.voiceNationCore.commands.CoreCommand;
 import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
+import de.voicecrack.voiceNationCore.integrations.TabPlaceholderHook;
 import de.voicecrack.voiceNationCore.listeners.CoreListener;
 import de.voicecrack.voiceNationCore.managers.ChatBufferManager;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
@@ -25,11 +26,12 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.2.0",
+        version = "1.2.1",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
-                @Dependency(id = "carbonchat", optional = true)
+                @Dependency(id = "carbonchat", optional = true),
+                @Dependency(id = "tab", optional = true)
         }
 )
 public class VoiceNationCore {
@@ -46,6 +48,7 @@ public class VoiceNationCore {
     private PartyManager partyManager;
     private PunishmentManager punishmentManager;
     private ReportManager reportManager;
+    private TabPlaceholderHook tabPlaceholderHook;
     private PluginMessageBridge bridge;
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
@@ -76,6 +79,7 @@ public class VoiceNationCore {
         bridge = new PluginMessageBridge(CHANNEL);
         friendManager = new FriendManager(server, database);
         partyManager = new PartyManager(server, bridge, config);
+        initializeTabPlaceholderHook();
         AuditLogDispatcher auditLogs = new AuditLogDispatcher(logger);
         punishmentManager = new PunishmentManager(server, database, config, logger, auditLogs);
         reportManager = new ReportManager(server, database, config, bridge, chatBuffer, punishmentManager, logger, auditLogs);
@@ -111,10 +115,30 @@ public class VoiceNationCore {
 
     @Subscribe
     public void onShutdown(com.velocitypowered.api.event.proxy.ProxyShutdownEvent event) {
+        if (tabPlaceholderHook != null) {
+            tabPlaceholderHook.close();
+            tabPlaceholderHook = null;
+        }
         if (database != null) {
             database.close();
         }
         server.getChannelRegistrar().unregister(CHANNEL);
+    }
+
+    private void initializeTabPlaceholderHook() {
+        if (server.getPluginManager().getPlugin("tab").isEmpty()) {
+            return;
+        }
+        TabPlaceholderHook hook = new TabPlaceholderHook(server, friendManager, partyManager, logger);
+        try {
+            hook.register();
+            tabPlaceholderHook = hook;
+            logger.info("TAB placeholder integration initialized.");
+        } catch (Exception | LinkageError exception) {
+            hook.close();
+            logger.warn("TAB is present but its placeholder integration could not be initialized; continuing without it.",
+                    exception);
+        }
     }
 
     public static de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI getApi() {

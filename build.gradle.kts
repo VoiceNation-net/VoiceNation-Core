@@ -4,18 +4,20 @@ plugins {
 }
 
 group = "de.voicecrack"
-version = "1.2.0"
+version = "1.2.1"
 
 repositories {
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.opencollab.dev/main/")
     maven("https://repo.spongepowered.org/repository/maven-public/")
+    maven("https://jitpack.io")
 }
 
 dependencies {
     compileOnly("com.velocitypowered:velocity-api:3.5.0-SNAPSHOT")
     annotationProcessor("com.velocitypowered:velocity-api:3.5.0-SNAPSHOT")
+    compileOnly("com.github.NEZNAMY:TAB-API:6.3.0")
     implementation("com.zaxxer:HikariCP:6.2.1")
     implementation("org.mariadb.jdbc:mariadb-java-client:3.5.1")
     implementation("org.yaml:snakeyaml:2.4")
