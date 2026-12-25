@@ -55,36 +55,40 @@ public final class ReportManager {
     public void registerListener(ReportListener listener) { reportListeners.addIfAbsent(listener); }
     public void unregisterListener(ReportListener listener) { reportListeners.remove(listener); }
 
-    public CompletableFuture<CreatedReport> create(Player reporter, FriendManager.PlayerRecord target, String type, String reason, String serverName) {
-        String normalizedType = type.toUpperCase();
+    public CompletableFuture<CreatedReport> create(Player reporter, FriendManager.PlayerRecord target,
+                                                     String type, String evidence, String serverName) {
+        String normalizedType = type.toUpperCase(java.util.Locale.ROOT);
         if (!normalizedType.equals("CHAT") && !normalizedType.equals("GAMEPLAY")) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Report type must be CHAT or GAMEPLAY."));
         }
-        if (reason.length() > 128) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("Report reasons must be 128 characters or fewer."));
+        String normalizedEvidence = evidence == null ? "" : evidence.strip();
+        if (normalizedEvidence.length() > 128) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Report evidence must be 128 characters or fewer."));
         }
         String chatLog = normalizedType.equals("CHAT") ? formatChat(chatBuffer.latest(target.uuid())) : "";
         long createdAt = System.currentTimeMillis();
         return database.submit(connection -> {
             try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO vn_reports (reporter_uuid,reporter_name,target_uuid,target_name,report_type,reason,server_name,chat_log,status,created_at) VALUES (?,?,?,?,?,?,?,?, 'OPEN', ?)",
+                    "INSERT INTO vn_reports (reporter_uuid,reporter_name,target_uuid,target_name,report_type,reason,evidence,server_name,chat_log,status,created_at) VALUES (?,?,?,?,?,?,?,?,?, 'OPEN', ?)",
                     Statement.RETURN_GENERATED_KEYS)) {
                 insert.setString(1, reporter.getUniqueId().toString());
                 insert.setString(2, reporter.getUsername());
                 insert.setString(3, target.uuid().toString());
                 insert.setString(4, target.username());
                 insert.setString(5, normalizedType);
-                insert.setString(6, reason);
-                insert.setString(7, serverName);
-                insert.setString(8, chatLog.isEmpty() ? null : chatLog);
-                insert.setLong(9, createdAt);
+                insert.setString(6, normalizedType);
+                insert.setString(7, normalizedEvidence);
+                insert.setString(8, serverName);
+                insert.setString(9, chatLog.isEmpty() ? null : chatLog);
+                insert.setLong(10, createdAt);
                 insert.executeUpdate();
                 try (ResultSet keys = insert.getGeneratedKeys()) {
                     if (!keys.next()) throw new IllegalStateException("The database did not return a report ID.");
-                    Report report = new Report(keys.getInt(1), reporter.getUsername(), target.username(), normalizedType, reason, "OPEN", createdAt);
+                    Report report = new Report(keys.getInt(1), reporter.getUsername(), target.username(),
+                            normalizedType, normalizedType, normalizedEvidence, "OPEN", createdAt);
                     ReportData data = new ReportData(report.id(), reporter.getUniqueId(), reporter.getUsername(),
-                            target.uuid(), target.username(), normalizedType, reason, serverName, chatLog, null,
-                            "OPEN", null, null, createdAt);
+                            target.uuid(), target.username(), normalizedType, normalizedType, normalizedEvidence,
+                            serverName, chatLog, null, "OPEN", null, null, createdAt);
                     return new CreatedReport(report, chatLog, data);
                 }
             }
@@ -100,7 +104,7 @@ public final class ReportManager {
             if (normalizedType.equals("GAMEPLAY")) {
                 server.getPlayer(reporter.getUniqueId()).flatMap(Player::getCurrentServer).ifPresent(connection ->
                         bridge.send(connection.getServer(), "FLAG_REPLAY_REPORT", Integer.toString(created.report().id()),
-                                target.uuid().toString(), reason, reporter.getUniqueId().toString()));
+                                target.uuid().toString(), normalizedEvidence, reporter.getUniqueId().toString()));
             }
             sendDiscord(created);
             for (ReportBridgeAPI api : reportBridges) {
@@ -213,7 +217,7 @@ public final class ReportManager {
 
     public void publishAuditAction(ReportData report, AuditLogEntry.Action action) {
         auditLogs.publish(new AuditLogEntry(action, report.handledBy(), null, report.targetName(),
-                report.targetUuid(), null, report.id(), null, null, report.reason(), null, null,
+                report.targetUuid(), null, report.id(), null, null, report.reason(), null, report.evidence(),
                 System.currentTimeMillis()));
     }
 
@@ -221,10 +225,11 @@ public final class ReportManager {
         return database.submit(connection -> {
             List<Report> reports = new ArrayList<>();
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT id,reporter_name,target_name,report_type,reason,status,created_at FROM vn_reports WHERE status='OPEN' ORDER BY created_at DESC LIMIT 50");
+                    "SELECT id,reporter_name,target_name,report_type,reason,evidence,status,created_at FROM vn_reports WHERE status='OPEN' ORDER BY created_at DESC LIMIT 50");
                  ResultSet result = query.executeQuery()) {
                 while (result.next()) reports.add(new Report(result.getInt(1), result.getString(2), result.getString(3),
-                        result.getString(4), result.getString(5), result.getString(6), result.getLong(7)));
+                        result.getString(4), result.getString(5), result.getString(6), result.getString(7),
+                        result.getLong(8)));
             }
             return reports;
         });
@@ -244,7 +249,9 @@ public final class ReportManager {
     private void notifyStaff(Report report) {
         var message = Text.message("<red>New " + report.type() + " report <white>#" + report.id() +
                 "</white> against <#FF55FF>" + Text.escape(report.targetName()) +
-                " <gray>by <white>" + Text.escape(report.reporterName()) + " <dark_gray>┃ " +
+                " <gray>by <white>" + Text.escape(report.reporterName()) +
+                " <dark_gray>┃ <gray>Reason: <white>" + Text.escape(report.reason()) +
+                " <dark_gray>┃ <gray>Evidence: <white>" + Text.escape(report.evidence()) + " " +
                 "<click:run_command:'/reportreview " + report.id() + "'><#FF55FF>[Review]</#FF55FF></click>");
         for (Player player : server.getAllPlayers()) {
             if (player.hasPermission("voicenation.staff.reports")) player.sendMessage(message);
@@ -260,6 +267,7 @@ public final class ReportManager {
                 PunishmentManager.reportField("Reporter", report.reporterName()) + "," +
                 PunishmentManager.reportField("Target", report.targetName()) + "," +
                 PunishmentManager.reportField("Reason", report.reason()) + "," +
+                PunishmentManager.reportField("Evidence", report.evidence()) + "," +
                 PunishmentManager.reportField("Chat Log", created.chatLog().isBlank() ? "No buffered messages" : created.chatLog()) +
                 "]}]}";
         discord.sendWebhook(webhook, payload);
@@ -278,6 +286,7 @@ public final class ReportManager {
                 result.getString("target_name"),
                 result.getString("report_type"),
                 result.getString("reason"),
+                result.getString("evidence"),
                 result.getString("server_name"),
                 result.getString("chat_log"),
                 result.getString("replay_id"),

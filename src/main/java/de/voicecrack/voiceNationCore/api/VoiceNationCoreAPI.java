@@ -5,7 +5,6 @@ import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
-import de.voicecrack.voiceNationCore.models.Punishment;
 import de.voicecrack.voiceNationCore.models.ReportData;
 
 import java.util.Optional;
@@ -86,7 +85,13 @@ public final class VoiceNationCoreAPI {
     }
 
     public CompletableFuture<PunishmentResult> acceptReportAndPunish(int reportId, String category, String handledBy) {
-        return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
+        return reports.getReport(reportId).thenCompose(report -> {
+            if (report.isEmpty()) {
+                return CompletableFuture.failedFuture(
+                        new IllegalArgumentException("Report was not found or is already resolved."));
+            }
+            return acceptReportAndPunish(reportId, category, report.get().evidence(), handledBy);
+        });
     }
 
     public CompletableFuture<PunishmentResult> acceptReportAndPunish(int reportId, String category,

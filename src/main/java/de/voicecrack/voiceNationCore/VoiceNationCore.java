@@ -25,12 +25,12 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.1.0",
+        version = "1.2.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
                 @Dependency(id = "carbonchat", optional = true),
-                @Dependency(id = "voicenation-discordlink", optional = true)
+                @Dependency(id = "voicenation-discord", optional = true)
         }
 )
 public class VoiceNationCore {
@@ -74,7 +74,7 @@ public class VoiceNationCore {
         }
 
         ChatBufferManager chatBuffer = new ChatBufferManager();
-        bridge = new PluginMessageBridge(server, CHANNEL);
+        bridge = new PluginMessageBridge(CHANNEL);
         friendManager = new FriendManager(server, database);
         partyManager = new PartyManager(server, bridge, config);
         AuditLogDispatcher auditLogs = new AuditLogDispatcher(logger);
@@ -100,6 +100,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("unpunish", command);
         server.getCommandManager().register("ban", command);
         server.getCommandManager().register("mute", command);
+        server.getCommandManager().register("kick", command);
         server.getCommandManager().register("warn", command);
         server.getCommandManager().register("report", command);
         server.getCommandManager().register("reports", command);

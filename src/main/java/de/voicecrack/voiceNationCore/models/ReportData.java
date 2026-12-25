@@ -10,6 +10,7 @@ public record ReportData(
         String targetName,
         String reportType,
         String reason,
+        String evidence,
         String serverName,
         String chatLog,
         String replayId,

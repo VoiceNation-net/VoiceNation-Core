@@ -7,7 +7,6 @@ import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import de.voicecrack.voiceNationCore.util.Text;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;

@@ -46,18 +46,12 @@ public final class PluginConfig {
                 + "?useUnicode=true&characterEncoding=utf8&useSsl=" + bool("database.ssl", false);
     }
 
-    public String databaseHost() { return string("database.host", "localhost"); }
-    public int databasePort() { return integer("database.port", 3306); }
-    public String databaseName() { return string("database.name", "voicenation"); }
     public String databaseUsername() { return string("database.username", "root"); }
     public String databasePassword() { return string("database.password", "change-me"); }
-    public boolean databaseSsl() { return bool("database.ssl", false); }
     public int poolSize() { return integer("database.pool-size", 10); }
     public String lobbyServer() { return string("network.lobby-server", "lobby"); }
     public String appealLink() { return string("punishments.appeal-link", "https://discord.gg/"); }
     public String discordWebhook() { return string("discord.webhook-url", ""); }
-    public String discordBridgePlugin() { return "voicenation-discordlink"; }
-
     public Map<String, PunishmentCategory> punishmentCategories() {
         Map<String, PunishmentCategory> result = new LinkedHashMap<>();
         Map<String, Object> categories = section("punishments.categories");

@@ -96,7 +96,7 @@ public final class PunishmentManager {
                                                               String duration, String categoryOrReason,
                                                               String additionalEvidence) {
         String normalizedType = type.toUpperCase(java.util.Locale.ROOT);
-        if (!List.of("BAN", "MUTE", "WARN").contains(normalizedType)) {
+        if (!List.of("BAN", "MUTE", "KICK", "WARN").contains(normalizedType)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported punishment type."));
         }
         if (categoryOrReason == null || categoryOrReason.isBlank()) {
@@ -109,18 +109,21 @@ public final class PunishmentManager {
         if (configured != null && (additionalEvidence == null || additionalEvidence.isBlank())) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
         }
-        String reason = configured == null ? "Manual" : configured.displayName();
+        String reason = configured == null
+                ? normalizedType.charAt(0) + normalizedType.substring(1).toLowerCase(java.util.Locale.ROOT)
+                : configured.displayName();
         String evidence = configured == null ? joinEvidence(normalizedInput, additionalEvidence) : additionalEvidence;
-        String appliedDuration = normalizedType.equals("WARN") ? "PERM" : duration;
+        String appliedDuration = normalizedType.equals("KICK") ? "N/A"
+                : normalizedType.equals("WARN") ? "PERM" : duration;
         if (appliedDuration == null || appliedDuration.isBlank()) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment duration is required."));
         }
         return database.transaction(connection -> {
             long now = System.currentTimeMillis();
-            long expiresAt = expiration(now, appliedDuration);
+            long expiresAt = normalizedType.equals("KICK") ? now : expiration(now, appliedDuration);
             String savedEvidence = evidence == null ? "" : evidence;
             try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO vn_punishments (target_uuid,target_name,moderator_uuid,moderator_name,category,offense_level,type,reason,proof,replay_id,created_at,expires_at,active) VALUES (?,?,?,?,?,0,?,?,?,NULL,?,?,TRUE)",
+                    "INSERT INTO vn_punishments (target_uuid,target_name,moderator_uuid,moderator_name,category,offense_level,type,reason,proof,replay_id,created_at,expires_at,active) VALUES (?,?,?,?,?,0,?,?,?,NULL,?,?,?)",
                     Statement.RETURN_GENERATED_KEYS)) {
                 insert.setString(1, target.uuid().toString());
                 insert.setString(2, target.username());
@@ -132,61 +135,13 @@ public final class PunishmentManager {
                 insert.setString(8, savedEvidence);
                 insert.setLong(9, now);
                 insert.setLong(10, expiresAt);
+                insert.setBoolean(11, !normalizedType.equals("KICK"));
                 insert.executeUpdate();
                 try (ResultSet keys = insert.getGeneratedKeys()) {
                     if (!keys.next()) throw new IllegalStateException("The database did not return a punishment ID.");
                     Punishment punishment = new Punishment(keys.getInt(1), target.uuid(), target.username(),
                             moderatorUuid, moderatorName, category, 0, normalizedType, reason, savedEvidence, null,
-                            now, expiresAt, true, null, null);
-                    return new AppliedPunishment(punishment, appliedDuration);
-                }
-            }
-        }).thenApply(this::completeApplied);
-    }
-
-    public CompletableFuture<AppliedPunishment> punishDirect(UUID moderatorUuid, String moderatorName,
-                                                              FriendManager.PlayerRecord target, String type,
-                                                              String duration, String category, String reason,
-                                                              String additionalEvidence) {
-        String normalizedType = type.toUpperCase(java.util.Locale.ROOT);
-        if (!List.of("BAN", "MUTE", "WARN").contains(normalizedType)) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported punishment type."));
-        }
-        if (reason == null || reason.isBlank()) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment reason is required."));
-        }
-        String categoryKey = category.toLowerCase(java.util.Locale.ROOT);
-        if (!config.punishmentCategories().containsKey(categoryKey)) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown punishment category."));
-        }
-        PluginConfig.PunishmentCategory configured = config.punishmentCategories().get(categoryKey);
-        String appliedDuration = normalizedType.equals("WARN") ? "PERM" : duration;
-        if (appliedDuration == null || appliedDuration.isBlank()) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("A punishment duration is required."));
-        }
-        return database.transaction(connection -> {
-            long now = System.currentTimeMillis();
-            long expiresAt = expiration(now, appliedDuration);
-            String savedEvidence = joinEvidence(reason, additionalEvidence);
-            try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO vn_punishments (target_uuid,target_name,moderator_uuid,moderator_name,category,offense_level,type,reason,proof,replay_id,created_at,expires_at,active) VALUES (?,?,?,?,?,0,?,?,?,NULL,?,?,TRUE)",
-                    Statement.RETURN_GENERATED_KEYS)) {
-                insert.setString(1, target.uuid().toString());
-                insert.setString(2, target.username());
-                insert.setString(3, moderatorUuid.toString());
-                insert.setString(4, moderatorName);
-                insert.setString(5, categoryKey);
-                insert.setString(6, normalizedType);
-                insert.setString(7, configured.displayName());
-                insert.setString(8, savedEvidence);
-                insert.setLong(9, now);
-                insert.setLong(10, expiresAt);
-                insert.executeUpdate();
-                try (ResultSet keys = insert.getGeneratedKeys()) {
-                    if (!keys.next()) throw new IllegalStateException("The database did not return a punishment ID.");
-                    Punishment punishment = new Punishment(keys.getInt(1), target.uuid(), target.username(),
-                            moderatorUuid, moderatorName, categoryKey, 0, normalizedType, configured.displayName(), savedEvidence,
-                            null, now, expiresAt, true, null, null);
+                            now, expiresAt, !normalizedType.equals("KICK"), null, null);
                     return new AppliedPunishment(punishment, appliedDuration);
                 }
             }
@@ -390,6 +345,10 @@ public final class PunishmentManager {
         Optional<Player> target = server.getPlayer(punishment.targetUuid());
         switch (punishment.type()) {
             case "BAN" -> target.ifPresent(player -> player.disconnect(banScreen(punishment)));
+            case "KICK" -> target.ifPresent(player -> player.disconnect(Text.raw(Text.PREFIX +
+                    "<red>You were kicked from the network.</red>\n" +
+                    "<gray>Reason: <white>" + Text.escape(punishment.reason()) + "\n" +
+                    "<gray>Evidence: <white>" + Text.escape(punishment.evidence()))));
             case "MUTE" -> {
                 activeMutes.put(punishment.targetUuid(), punishment);
                 target.ifPresent(player -> player.sendMessage(Text.message(

@@ -1,21 +1,16 @@
 package de.voicecrack.voiceNationCore.messaging;
 
-import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Optional;
 
 public final class PluginMessageBridge {
-    private final ProxyServer server;
     private final ChannelIdentifier channel;
 
-    public PluginMessageBridge(ProxyServer server, ChannelIdentifier channel) {
-        this.server = server;
+    public PluginMessageBridge(ChannelIdentifier channel) {
         this.channel = channel;
     }
 
@@ -31,14 +26,5 @@ public final class PluginMessageBridge {
         } catch (IOException exception) {
             throw new IllegalStateException("Unable to encode a VoiceNation plugin message.", exception);
         }
-    }
-
-    public boolean sendToServer(String serverName, String action, String... values) {
-        Optional<RegisteredServer> target = server.getServer(serverName);
-        return target.isPresent() && send(target.get(), action, values);
-    }
-
-    public static String readString(byte[] data) throws IOException {
-        return new String(data, StandardCharsets.UTF_8);
     }
 }

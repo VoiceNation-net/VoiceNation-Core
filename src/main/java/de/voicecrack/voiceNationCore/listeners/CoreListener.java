@@ -144,16 +144,26 @@ public final class CoreListener {
                     partyAction(sender, args);
                 }
                 case "REPORT_REPLAY_ID" -> {
-                    if (args.length >= 2) {
-                        reports.attachReplayId(Integer.parseInt(args[0]), args[1])
-                                .whenComplete((ignored, error) -> {
+                    if (args.length != 2) {
+                        invalidPayload(sender, "REPORT_REPLAY_ID");
+                    } else {
+                        try {
+                            int reportId = Integer.parseInt(args[0].trim());
+                            if (reportId <= 0 || args[1].isBlank()) {
+                                invalidPayload(sender, "REPORT_REPLAY_ID");
+                            } else {
+                                reports.attachReplayId(reportId, args[1]).whenComplete((ignored, error) -> {
                                     if (error != null) logger.error("Unable to attach replay ID to report.", error);
                                 });
-                        event.setResult(PluginMessageEvent.ForwardResult.handled());
+                                event.setResult(PluginMessageEvent.ForwardResult.handled());
+                            }
+                        } catch (NumberFormatException exception) {
+                            invalidPayload(sender, "REPORT_REPLAY_ID");
+                        }
                     }
                 }
                 case "PARTY_DATA_REQUEST" -> {
-                    if (args.length > 0) {
+                    if (args.length == 1) {
                         try {
                             UUID playerId = UUID.fromString(args[0]);
                             parties.party(playerId).ifPresentOrElse(party -> {
@@ -173,6 +183,8 @@ public final class CoreListener {
                         } catch (IllegalArgumentException exception) {
                             logger.warn("Received a malformed party data request.");
                         }
+                    } else {
+                        invalidPayload(sender, "PARTY_DATA_REQUEST");
                     }
                 }
                 case "RUN_COMMAND" -> {
@@ -187,23 +199,17 @@ public final class CoreListener {
     }
 
     private void runProxyCommand(String[] args) {
-        if (args.length < 2) {
-            logger.warn("Ignoring backend command request without a viewer UUID and command.");
+        if (args.length != 3 || args[0].isBlank() || args[1].isBlank() || args[2].isBlank()) {
+            logger.warn("Ignoring backend command request with an invalid viewer header or command.");
             return;
         }
 
-        int viewerIndex = 0;
         UUID viewerUuid;
         try {
             viewerUuid = UUID.fromString(args[0].trim());
         } catch (IllegalArgumentException exception) {
-            viewerIndex = args.length - 1;
-            try {
-                viewerUuid = UUID.fromString(args[viewerIndex].trim());
-            } catch (IllegalArgumentException ignored) {
-                logger.warn("Ignoring backend command request without a valid viewer UUID.");
-                return;
-            }
+            logger.warn("Ignoring backend command request without a valid viewer UUID.");
+            return;
         }
         Player player = server.getPlayer(viewerUuid).orElse(null);
         if (player == null) {
@@ -211,21 +217,11 @@ public final class CoreListener {
             return;
         }
 
-        int commandStart = viewerIndex == 0 ? 1 : 0;
-        int commandEnd = viewerIndex == 0 ? args.length : args.length - 1;
-        if (viewerIndex == 0 && commandStart < commandEnd
-                && args[commandStart].equalsIgnoreCase(player.getUsername())) {
-            commandStart++;
-        }
-        if (commandStart >= commandEnd) {
-            logger.warn("Ignoring backend command request without a command.");
-            return;
-        }
-        String command = String.join(" ", Arrays.copyOfRange(args, commandStart, commandEnd)).strip();
+        String command = args[2].strip();
         if (command.startsWith("/")) command = command.substring(1).stripLeading();
         if (command.isBlank()) return;
         String root = command.split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
-        if (!java.util.Set.of("friend", "f", "party", "p", "punish", "report", "ban", "mute", "warn",
+        if (!java.util.Set.of("friend", "f", "party", "p", "punish", "report", "ban", "mute", "kick", "warn",
                 "reportreview", "reportdeny", "reportaccept").contains(root)) {
             logger.debug("Ignoring unsupported backend command request: {}", root);
             return;
@@ -235,7 +231,8 @@ public final class CoreListener {
 
     private void executePunish(Player moderator, String[] values) {
         TargetPayload payload = targetPayload(values, 0);
-        if (payload == null || values.length <= payload.nextIndex()) {
+        if (payload == null || (values.length != payload.nextIndex() + 2
+                && values.length != payload.nextIndex() + 3)) {
             invalidPayload(moderator, "EXECUTE_PUNISH");
             return;
         }
@@ -277,7 +274,12 @@ public final class CoreListener {
 
     private void executeReport(Player reporter, String[] values) {
         TargetPayload payload = targetPayload(values, 0);
-        if (payload == null || values.length <= payload.nextIndex() + 1) {
+        if (payload == null || (values.length != payload.nextIndex() + 2
+                && values.length != payload.nextIndex() + 3)) {
+            invalidPayload(reporter, "EXECUTE_REPORT");
+            return;
+        }
+        if (values[payload.nextIndex()].isBlank()) {
             invalidPayload(reporter, "EXECUTE_REPORT");
             return;
         }
@@ -387,7 +389,7 @@ public final class CoreListener {
 
     private void jumpToFriend(Player player, String[] values) {
         TargetPayload payload = targetPayload(values, 0);
-        if (payload == null) {
+        if (payload == null || values.length != payload.nextIndex()) {
             invalidPayload(player, "FRIEND_JUMP");
             return;
         }
@@ -435,11 +437,17 @@ public final class CoreListener {
         UUID actor = player.getUniqueId();
         try {
             switch (action) {
-                case "leave" -> parties.leave(actor);
-                case "private" -> parties.togglePrivate(player);
+                case "leave" -> {
+                    if (values.length != 1) invalidPayload(player, "PARTY_ACTION");
+                    else parties.leave(actor);
+                }
+                case "private" -> {
+                    if (values.length != 1) invalidPayload(player, "PARTY_ACTION");
+                    else parties.togglePrivate(player);
+                }
                 case "invite", "accept", "deny", "kick", "promote" -> {
                     TargetPayload payload = targetPayload(values, 1);
-                    if (payload == null) {
+                    if (payload == null || values.length != payload.nextIndex()) {
                         invalidPayload(player, "PARTY_ACTION");
                         return;
                     }
@@ -512,9 +520,8 @@ public final class CoreListener {
         if (values.length <= startIndex || values[startIndex].isBlank()) return null;
         try {
             UUID uuid = UUID.fromString(values[startIndex]);
-            String name = values.length > startIndex + 1 && !values[startIndex + 1].isBlank()
-                    ? values[startIndex + 1] : uuid.toString();
-            return new TargetPayload(uuid, name, startIndex + 2);
+            if (values.length <= startIndex + 1 || values[startIndex + 1].isBlank()) return null;
+            return new TargetPayload(uuid, values[startIndex + 1], startIndex + 2);
         } catch (IllegalArgumentException ignored) {
             return new TargetPayload(null, values[startIndex], startIndex + 1);
         }
