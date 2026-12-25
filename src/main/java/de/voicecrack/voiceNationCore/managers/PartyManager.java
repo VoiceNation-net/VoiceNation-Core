@@ -139,8 +139,12 @@ public final class PartyManager {
         for (UUID member : party.members()) {
             if (member.equals(leader.getUniqueId())) continue;
             server.getPlayer(member).ifPresent(player ->
-                    player.createConnectionRequest(destination).connect().thenAccept(result -> {
-                        if (!result.isSuccessful()) player.sendMessage(Text.message("<red>Could not follow your party leader to the new server."));
+                    player.createConnectionRequest(destination).connect().whenComplete((result, error) -> {
+                        if (error != null || result == null || (!result.isSuccessful()
+                                && result.getStatus()
+                                != com.velocitypowered.api.proxy.ConnectionRequestBuilder.Status.SERVER_DISCONNECTED)) {
+                            player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance."));
+                        }
                     }));
         }
         if (party.privateMode) {

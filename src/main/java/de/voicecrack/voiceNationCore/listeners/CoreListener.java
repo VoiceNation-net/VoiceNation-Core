@@ -6,12 +6,14 @@ import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
+import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
 import de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -31,6 +33,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 public final class CoreListener {
     private final ProxyServer server;
@@ -98,6 +101,15 @@ public final class CoreListener {
     public void onServerPostConnect(ServerPostConnectEvent event) {
         event.getPlayer().getCurrentServer().ifPresent(connection ->
                 parties.onServerChanged(event.getPlayer(), event.getPreviousServer(), connection.getServer()));
+    }
+
+    @Subscribe
+    public void onKickedFromServer(KickedFromServerEvent event) {
+        if (!event.kickedDuringServerConnect() || event.getPlayer().getCurrentServer().isEmpty()) {
+            return;
+        }
+        event.setResult(KickedFromServerEvent.Notify.create(Text.message(
+                "<red>This game mode is currently unavailable or under maintenance.")));
     }
 
     @Subscribe
@@ -187,6 +199,10 @@ public final class CoreListener {
                         invalidPayload(sender, "PARTY_DATA_REQUEST");
                     }
                 }
+                case "SERVER_STATUS_REQUEST" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    requestServerStatus(sender, args);
+                }
                 case "RUN_COMMAND" -> {
                     runProxyCommand(args);
                 }
@@ -196,6 +212,44 @@ public final class CoreListener {
             logger.warn("Failed to process backend request", exception);
             sender.sendMessage(Text.message("<red>Unable to process the backend request."));
         }
+    }
+
+    private void requestServerStatus(Player sender, String[] args) {
+        if (args.length != 3 || args[0].isBlank() || args[1].isBlank() || args[2].isBlank()) {
+            invalidPayload(sender, "SERVER_STATUS_REQUEST");
+            return;
+        }
+        UUID viewerId;
+        try {
+            viewerId = UUID.fromString(args[0]);
+        } catch (IllegalArgumentException exception) {
+            invalidPayload(sender, "SERVER_STATUS_REQUEST");
+            return;
+        }
+        if (!viewerId.equals(sender.getUniqueId()) || !args[1].equals(sender.getUsername())) {
+            logger.warn("Ignoring a server status request with an invalid viewer header.");
+            return;
+        }
+        RegisteredServer target = server.getServer(args[2]).orElse(null);
+        if (target == null) {
+            sendServerStatus(viewerId, args[1], args[2], false);
+            return;
+        }
+        try {
+            target.ping().orTimeout(3, TimeUnit.SECONDS)
+                    .handle((ignored, error) -> error == null)
+                    .thenAccept(available -> sendServerStatus(viewerId, args[1], args[2], available));
+        } catch (RuntimeException exception) {
+            logger.debug("Could not check availability of backend {}.", args[2], exception);
+            sendServerStatus(viewerId, args[1], args[2], false);
+        }
+    }
+
+    private void sendServerStatus(UUID viewerId, String viewerName, String targetName, boolean available) {
+        server.getPlayer(viewerId).filter(player -> player.getUsername().equals(viewerName))
+                .flatMap(Player::getCurrentServer)
+                .ifPresent(connection -> bridge.send(connection.getServer(), "SERVER_STATUS_RESPONSE",
+                        viewerId.toString(), viewerName, targetName, Boolean.toString(available)));
     }
 
     private void runProxyCommand(String[] args) {
@@ -413,9 +467,11 @@ public final class CoreListener {
                                 player.sendMessage(Text.message("<red>You are not friends with that player."));
                             } else {
                                 player.createConnectionRequest(targetConnection.getServer()).connect()
-                                        .thenAccept(result -> {
-                                            if (!result.isSuccessful()) {
-                                                player.sendMessage(Text.message("<red>Could not connect you to that server."));
+                                        .whenComplete((result, connectionError) -> {
+                                            if (connectionError != null || result == null
+                                                    || (!result.isSuccessful() && result.getStatus()
+                                                    != com.velocitypowered.api.proxy.ConnectionRequestBuilder.Status.SERVER_DISCONNECTED)) {
+                                                player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance."));
                                             }
                                         });
                             }

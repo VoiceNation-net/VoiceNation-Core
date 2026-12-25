@@ -72,7 +72,7 @@ public final class CoreCommand implements SimpleCommand {
             switch (root) {
                 case "friend", "f" -> friend(player, args);
                 case "party", "p" -> party(player, args, root.equals("p"));
-                case "hub", "lobby" -> connectLobby(player);
+                case "hub", "lobby", "l" -> connectLobby(player);
                 case "leave" -> leave(player);
                 case "punish" -> punish(player, args);
                 case "checkpunish" -> checkPunish(player, args);
@@ -237,9 +237,20 @@ public final class CoreCommand implements SimpleCommand {
     }
 
     private void connectLobby(Player player) {
+        String current = player.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (current.equalsIgnoreCase(config.lobbyServer())) {
+            boolean sent = player.getCurrentServer().map(connection ->
+                    bridge.send(connection.getServer(), "TELEPORT_SPAWN",
+                            player.getUniqueId().toString(), player.getUsername())).orElse(false);
+            if (!sent) {
+                player.sendMessage(Text.message("<red>Could not teleport you to the lobby spawn."));
+            }
+            return;
+        }
         Optional<RegisteredServer> lobby = server.getServer(config.lobbyServer());
         if (lobby.isEmpty()) {
-            player.sendMessage(Text.message("<red>The lobby server is currently unavailable."));
+            player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance."));
             return;
         }
         connect(player, lobby.get());
@@ -260,8 +271,12 @@ public final class CoreCommand implements SimpleCommand {
     }
 
     private void connect(Player player, RegisteredServer destination) {
-        player.createConnectionRequest(destination).connect().thenAccept(result -> {
-            if (!result.isSuccessful()) player.sendMessage(Text.message("<red>Could not connect you to that server."));
+        player.createConnectionRequest(destination).connect().whenComplete((result, error) -> {
+            if (error != null || result == null
+                    || (!result.isSuccessful()
+                    && result.getStatus() != com.velocitypowered.api.proxy.ConnectionRequestBuilder.Status.SERVER_DISCONNECTED)) {
+                player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance."));
+            }
         });
     }
 

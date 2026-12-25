@@ -26,7 +26,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.2.2",
+        version = "1.2.3",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -96,7 +96,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("friend", command, "f");
         server.getCommandManager().register("party", command, "p");
         server.getCommandManager().register("hub", command);
-        server.getCommandManager().register("lobby", command);
+        server.getCommandManager().register("lobby", command, "l");
         server.getCommandManager().register("leave", command);
         server.getCommandManager().register("punish", command);
         server.getCommandManager().register("checkpunish", command);

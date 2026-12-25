@@ -118,6 +118,8 @@ public final class TabPlaceholderHook implements AutoCloseable {
             int friendIndex = index;
             register("%voicenation_friend_" + friendIndex + "%", player ->
                     friendPlaceholder(player.getUniqueId(), friendIndex));
+            register("%voicenation_friend_name_" + friendIndex + "%", player ->
+                    friendNamePlaceholder(player.getUniqueId(), friendIndex));
         }
         register("%voicenation_party_count%", player -> Integer.toString(
                 parties.party(player.getUniqueId()).map(party -> party.members().size()).orElse(0)));
@@ -165,6 +167,11 @@ public final class TabPlaceholderHook implements AutoCloseable {
                 : toMiniMessagePrefix(prefix);
         return formattedPrefix + Text.escape(friend.name()) + " <dark_gray>(<gray>"
                 + Text.escape(friend.serverName()) + "<dark_gray>)";
+    }
+
+    private String friendNamePlaceholder(UUID playerId, int index) {
+        List<OnlineFriend> onlineFriends = onlineFriends(playerId);
+        return index <= onlineFriends.size() ? onlineFriends.get(index - 1).name() : "";
     }
 
     private List<OnlineFriend> onlineFriends(UUID playerId) {
