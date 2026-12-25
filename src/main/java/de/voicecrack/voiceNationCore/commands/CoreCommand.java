@@ -23,7 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 public final class CoreCommand implements SimpleCommand {
-    private static final List<String> FRIEND_SUBCOMMANDS = List.of("add", "accept", "deny", "remove", "list", "jump");
+    private static final List<String> FRIEND_SUBCOMMANDS = List.of("add", "accept", "deny", "remove", "jump", "list");
     private static final List<String> PARTY_SUBCOMMANDS = List.of("invite", "accept", "deny", "kick", "promote", "leave", "list", "private");
     private static final List<String> DIRECT_PUNISHMENT_DURATIONS =
             List.of("30m", "2h", "1d", "7d", "14d", "30d", "PERM");
@@ -95,18 +95,21 @@ public final class CoreCommand implements SimpleCommand {
             player.sendMessage(Text.message("<gray>Usage: <white>/friend <add|accept|deny|remove|list|jump> [player]"));
             return;
         }
-        switch (args[0].toLowerCase(Locale.ROOT)) {
+        boolean implicitAdd = args.length == 1
+                && !FRIEND_SUBCOMMANDS.contains(args[0].toLowerCase(Locale.ROOT));
+        String action = implicitAdd ? "add" : args[0].toLowerCase(Locale.ROOT);
+        switch (action) {
             case "list" -> friends.list(player.getUniqueId()).whenComplete((list, error) -> complete(player, error, () -> {
                 if (list.isEmpty()) player.sendMessage(Text.message("<gray>You do not have any friends yet."));
                 else player.sendMessage(Text.message("<#FF55FF>Friends <dark_gray>┃ <white>" +
                         list.stream().map(friend -> Text.escape(friend.username())).collect(java.util.stream.Collectors.joining("<gray>, <white>"))));
             }));
             case "add", "accept", "deny", "remove", "jump" -> {
-                if (args.length < 2) {
-                    player.sendMessage(Text.message("<gray>Usage: <white>/friend " + args[0] + " <player>"));
+                if (!implicitAdd && args.length < 2) {
+                    player.sendMessage(Text.message("<gray>Usage: <white>/friend " + action + " <player>"));
                     return;
                 }
-                String name = args[1];
+                String name = implicitAdd ? args[0] : args[1];
                 friends.findPlayer(name).whenComplete((found, lookupError) -> {
                     if (lookupError != null) {
                         error(player, lookupError);
@@ -121,7 +124,7 @@ public final class CoreCommand implements SimpleCommand {
                         player.sendMessage(Text.message("<red>You cannot use this command on yourself."));
                         return;
                     }
-                    switch (args[0].toLowerCase(Locale.ROOT)) {
+                    switch (action) {
                         case "add" -> {
                             friends.request(player.getUniqueId(), target.uuid()).whenComplete((v, error) -> {
                                 complete(player, error, () -> player.sendMessage(Text.message(
@@ -174,8 +177,10 @@ public final class CoreCommand implements SimpleCommand {
             player.sendMessage(Text.message("<gray>Usage: <white>/party <invite|accept|deny|kick|promote|leave|list|private> [player]"));
             return;
         }
-        String action = args[0].toLowerCase(Locale.ROOT);
-        if (shortAlias && !PARTY_SUBCOMMANDS.contains(action)) {
+        boolean implicitInvite = args.length == 1
+                && !PARTY_SUBCOMMANDS.contains(args[0].toLowerCase(Locale.ROOT));
+        String action = implicitInvite ? "invite" : args[0].toLowerCase(Locale.ROOT);
+        if (!implicitInvite && shortAlias && args.length > 1 && !PARTY_SUBCOMMANDS.contains(action)) {
             parties.chat(player, String.join(" ", args));
             return;
         }
@@ -195,11 +200,11 @@ public final class CoreCommand implements SimpleCommand {
                 player.sendMessage(Text.message("<gray>You left the party."));
             }
             case "invite", "accept", "deny", "kick", "promote" -> {
-                if (args.length < 2) {
+                if (!implicitInvite && args.length < 2) {
                     player.sendMessage(Text.message("<gray>Usage: <white>/party " + action + " <player>"));
                     return;
                 }
-                String targetName = args[1];
+                String targetName = implicitInvite ? args[0] : args[1];
                 server.getPlayer(targetName).ifPresentOrElse(target -> {
                     switch (action) {
                         case "invite" -> {
@@ -655,12 +660,15 @@ public final class CoreCommand implements SimpleCommand {
     @Override
     public CompletableFuture<List<String>> suggestAsync(Invocation invocation) {
         if (!hasPermission(invocation)) return CompletableFuture.completedFuture(List.of());
+        if (!(invocation.source() instanceof Player player)) return CompletableFuture.completedFuture(List.of());
         String root = invocation.alias().toLowerCase(Locale.ROOT);
         String[] invocationArgs = invocation.arguments();
         String[] args = invocationArgs.length == 0 ? new String[]{""} : invocationArgs;
         if (root.equals("friend") || root.equals("f")) {
-            if (args.length == 1) {
-                return playerSuggestions(args[0]).thenApply(players -> combineMatches(FRIEND_SUBCOMMANDS, players, args[0]));
+            if (args.length <= 1) {
+                String prefix = args[0];
+                return onlinePlayerSuggestions(player, prefix)
+                        .thenApply(players -> combineMatches(FRIEND_SUBCOMMANDS, players, prefix));
             }
             if (args.length == 2 && List.of("add", "accept", "deny", "remove", "jump").contains(args[0].toLowerCase(Locale.ROOT))) {
                 return playerSuggestions(args[1]);
@@ -668,8 +676,10 @@ public final class CoreCommand implements SimpleCommand {
             return CompletableFuture.completedFuture(List.of());
         }
         if (root.equals("party") || root.equals("p")) {
-            if (args.length == 1) {
-                return playerSuggestions(args[0]).thenApply(players -> combineMatches(PARTY_SUBCOMMANDS, players, args[0]));
+            if (args.length <= 1) {
+                String prefix = args[0];
+                return onlinePlayerSuggestions(player, prefix)
+                        .thenApply(players -> combineMatches(PARTY_SUBCOMMANDS, players, prefix));
             }
             if (args.length == 2 && List.of("invite", "accept", "deny", "kick", "promote").contains(args[0].toLowerCase(Locale.ROOT))) {
                 return playerSuggestions(args[1]);
@@ -712,6 +722,16 @@ public final class CoreCommand implements SimpleCommand {
         });
     }
 
+    private CompletableFuture<List<String>> onlinePlayerSuggestions(Player player, String prefix) {
+        List<String> names = server.getAllPlayers().stream()
+                .filter(candidate -> !candidate.getUniqueId().equals(player.getUniqueId()))
+                .map(Player::getUsername)
+                .filter(name -> starts(name, prefix))
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
+        return CompletableFuture.completedFuture(names);
+    }
+
     private static String evidenceButtons(String evidence) {
         String commandArgument = evidence.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "").replace("\n", " ");
         String open = "";
@@ -739,7 +759,11 @@ public final class CoreCommand implements SimpleCommand {
         for (String subcommand : subcommands) {
             if (starts(subcommand, prefix)) combined.add(subcommand);
         }
-        combined.addAll(players);
+        for (String player : players) {
+            if (combined.stream().noneMatch(suggestion -> suggestion.equalsIgnoreCase(player))) {
+                combined.add(player);
+            }
+        }
         return List.copyOf(combined);
     }
 
