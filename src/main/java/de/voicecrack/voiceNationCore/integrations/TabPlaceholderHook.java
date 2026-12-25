@@ -1,12 +1,21 @@
 package de.voicecrack.voiceNationCore.integrations;
 
+import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.connection.DisconnectEvent;
+import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
+import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import me.neznamy.tab.api.TabAPI;
 import me.neznamy.tab.api.TabPlayer;
-import me.neznamy.tab.api.placeholder.Placeholder;
+import me.neznamy.tab.api.event.EventBus;
+import me.neznamy.tab.api.event.EventHandler;
+import me.neznamy.tab.api.event.player.PlayerLoadEvent;
+import me.neznamy.tab.api.event.plugin.TabLoadEvent;
 import me.neznamy.tab.api.placeholder.PlaceholderManager;
+import me.neznamy.tab.api.placeholder.PlayerPlaceholder;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
@@ -16,6 +25,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 public final class TabPlaceholderHook implements AutoCloseable {
     private static final int REFRESH_INTERVAL_MILLIS = 1_000;
@@ -30,8 +41,17 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private final ConcurrentMap<UUID, List<FriendManager.PlayerRecord>> friendCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Long> nextRefreshAt = new ConcurrentHashMap<>();
     private final Set<UUID> refreshInProgress = ConcurrentHashMap.newKeySet();
-    private final List<Placeholder> placeholders = new ArrayList<>();
-    private PlaceholderManager placeholderManager;
+    private final Set<UUID> refreshAgain = ConcurrentHashMap.newKeySet();
+    private final List<PlayerPlaceholder> placeholders = new CopyOnWriteArrayList<>();
+    private final BiConsumer<UUID, UUID> friendChangeListener = this::onFriendshipChanged;
+    private final EventHandler<PlayerLoadEvent> playerLoadHandler = event ->
+            refreshFriendData(event.getPlayer().getUniqueId());
+    private final EventHandler<TabLoadEvent> tabLoadHandler = event -> refreshAfterTabLoad();
+    private volatile PlaceholderManager placeholderManager;
+    private EventBus eventBus;
+    private boolean friendChangeListenerRegistered;
+    private boolean playerLoadHandlerRegistered;
+    private boolean tabLoadHandlerRegistered;
     private volatile boolean closed;
 
     public TabPlaceholderHook(ProxyServer server, FriendManager friends, PartyManager parties, Logger logger) {
@@ -46,10 +66,37 @@ public final class TabPlaceholderHook implements AutoCloseable {
             throw new IllegalStateException("TAB placeholders have already been registered.");
         }
         TabAPI tabApi = TabAPI.getInstance();
-        if (tabApi == null) {
-            throw new IllegalStateException("TAB API is unavailable.");
+        eventBus = tabApi.getEventBus();
+        if (eventBus != null) {
+            eventBus.register(PlayerLoadEvent.class, playerLoadHandler);
+            playerLoadHandlerRegistered = true;
+            eventBus.register(TabLoadEvent.class, tabLoadHandler);
+            tabLoadHandlerRegistered = true;
         }
-        placeholderManager = tabApi.getPlaceholderManager();
+        friends.addFriendChangeListener(friendChangeListener);
+        friendChangeListenerRegistered = true;
+        registerPlaceholders(tabApi.getPlaceholderManager());
+        refreshOnlinePlayers();
+    }
+
+    @Subscribe
+    public void onPostLogin(PostLoginEvent event) {
+        refreshFriends(event.getPlayer().getUniqueId(), true);
+    }
+
+    @Subscribe
+    public void onDisconnect(DisconnectEvent event) {
+        refreshFriends(event.getPlayer().getUniqueId(), true);
+    }
+
+    @Subscribe
+    public void onServerPostConnect(ServerPostConnectEvent event) {
+        refreshPlayerAndFriends(event.getPlayer().getUniqueId());
+    }
+
+    private void registerPlaceholders(PlaceholderManager manager) {
+        unregisterPlaceholders();
+        placeholderManager = manager;
 
         register("%voicenation_friends_online%", player ->
                 Integer.toString(onlineFriends(player.getUniqueId()).size()));
@@ -71,6 +118,24 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private void register(String identifier, java.util.function.Function<TabPlayer, String> function) {
         placeholders.add(placeholderManager.registerPlayerPlaceholder(
                 identifier, REFRESH_INTERVAL_MILLIS, function));
+    }
+
+    private void refreshOnlinePlayers() {
+        for (Player player : server.getAllPlayers()) {
+            refreshFriends(player.getUniqueId(), true);
+        }
+    }
+
+    private void refreshAfterTabLoad() {
+        try {
+            TabAPI tabApi = TabAPI.getInstance();
+            registerPlaceholders(tabApi.getPlaceholderManager());
+            for (TabPlayer player : tabApi.getOnlinePlayers()) {
+                refreshFriends(player.getUniqueId(), true);
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            logger.error("Could not restore VoiceNation TAB placeholders after a TAB reload.", exception);
+        }
     }
 
     private String friendPlaceholder(UUID playerId, int index) {
@@ -101,31 +166,108 @@ public final class TabPlaceholderHook implements AutoCloseable {
     }
 
     private List<FriendManager.PlayerRecord> friendRecords(UUID playerId) {
-        long now = System.currentTimeMillis();
-        if (!closed && now >= nextRefreshAt.getOrDefault(playerId, 0L) && refreshInProgress.add(playerId)) {
-            nextRefreshAt.put(playerId, now + REFRESH_INTERVAL_MILLIS);
-            friends.list(playerId).whenComplete((records, error) -> {
-                refreshInProgress.remove(playerId);
-                if (error != null) {
-                    if (!closed) {
-                        nextRefreshAt.put(playerId, System.currentTimeMillis() + REFRESH_FAILURE_RETRY_MILLIS);
-                        logger.warn("Could not refresh TAB friend placeholders for player {}.", playerId, error);
-                    }
-                    return;
-                }
-                if (!closed) {
-                    friendCache.put(playerId, List.copyOf(records));
-                }
-            });
-        }
+        refreshFriends(playerId, false);
         return friendCache.getOrDefault(playerId, List.of());
     }
 
-    @Override
-    public void close() {
-        closed = true;
+    private void refreshFriends(UUID playerId, boolean force) {
+        if (closed) {
+            return;
+        }
+        if (force) {
+            nextRefreshAt.remove(playerId);
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now < nextRefreshAt.getOrDefault(playerId, 0L)) {
+            return;
+        }
+        if (!refreshInProgress.add(playerId)) {
+            if (force) {
+                refreshAgain.add(playerId);
+            }
+            return;
+        }
+        nextRefreshAt.put(playerId, now + REFRESH_INTERVAL_MILLIS);
+
+        try {
+            friends.list(playerId).whenComplete((records, error) -> {
+                refreshInProgress.remove(playerId);
+                if (closed) {
+                    return;
+                }
+                if (refreshAgain.remove(playerId)) {
+                    nextRefreshAt.remove(playerId);
+                    refreshFriends(playerId, true);
+                    return;
+                }
+                if (error != null) {
+                    nextRefreshAt.put(playerId, System.currentTimeMillis() + REFRESH_FAILURE_RETRY_MILLIS);
+                    logger.warn("Could not refresh TAB friend placeholders for player {}.", playerId, error);
+                } else {
+                    friendCache.put(playerId, List.copyOf(records));
+                    updatePlaceholders(playerId);
+                    records.forEach(friend -> updatePlaceholders(friend.uuid()));
+                }
+            });
+        } catch (RuntimeException exception) {
+            refreshInProgress.remove(playerId);
+            nextRefreshAt.put(playerId, System.currentTimeMillis() + REFRESH_FAILURE_RETRY_MILLIS);
+            logger.warn("Could not start TAB friend placeholder refresh for player {}.", playerId, exception);
+        }
+    }
+
+    private void refreshPlayerAndFriends(UUID playerId) {
+        List<FriendManager.PlayerRecord> records = friendCache.get(playerId);
+        if (records == null) {
+            refreshFriends(playerId, false);
+            return;
+        }
+        updatePlaceholders(playerId);
+        records.forEach(friend -> updatePlaceholders(friend.uuid()));
+    }
+
+    private void refreshFriendData(UUID playerId) {
+        if (friendCache.containsKey(playerId)) {
+            refreshPlayerAndFriends(playerId);
+        } else {
+            refreshFriends(playerId, true);
+        }
+    }
+
+    private void onFriendshipChanged(UUID first, UUID second) {
+        try {
+            refreshFriends(first, true);
+            refreshFriends(second, true);
+        } catch (RuntimeException | LinkageError exception) {
+            logger.warn("Could not refresh TAB placeholders after a friendship change.", exception);
+        }
+    }
+
+    private void updatePlaceholders(UUID playerId) {
+        if (closed || placeholders.isEmpty()) {
+            return;
+        }
+        try {
+            TabPlayer tabPlayer = TabAPI.getInstance().getPlayer(playerId);
+            if (tabPlayer == null) {
+                return;
+            }
+            for (PlayerPlaceholder placeholder : placeholders) {
+                try {
+                    placeholder.update(tabPlayer);
+                } catch (RuntimeException | LinkageError exception) {
+                    logger.warn("Could not update TAB placeholder {} for player {}.",
+                            placeholder.getIdentifier(), playerId, exception);
+                }
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            logger.warn("Could not retrieve TAB player {} to refresh placeholders.", playerId, exception);
+        }
+    }
+
+    private void unregisterPlaceholders() {
         if (placeholderManager != null) {
-            for (Placeholder placeholder : placeholders) {
+            for (PlayerPlaceholder placeholder : placeholders) {
                 try {
                     placeholderManager.unregisterPlaceholder(placeholder);
                 } catch (RuntimeException | LinkageError exception) {
@@ -134,10 +276,40 @@ public final class TabPlaceholderHook implements AutoCloseable {
             }
         }
         placeholders.clear();
+        placeholderManager = null;
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        if (friendChangeListenerRegistered) {
+            friends.removeFriendChangeListener(friendChangeListener);
+            friendChangeListenerRegistered = false;
+        }
+        if (eventBus != null) {
+            if (playerLoadHandlerRegistered) {
+                try {
+                    eventBus.unregister(playerLoadHandler);
+                } catch (RuntimeException | LinkageError exception) {
+                    logger.warn("Could not unregister the TAB player-load listener.", exception);
+                }
+                playerLoadHandlerRegistered = false;
+            }
+            if (tabLoadHandlerRegistered) {
+                try {
+                    eventBus.unregister(tabLoadHandler);
+                } catch (RuntimeException | LinkageError exception) {
+                    logger.warn("Could not unregister the TAB reload listener.", exception);
+                }
+                tabLoadHandlerRegistered = false;
+            }
+        }
+        unregisterPlaceholders();
         friendCache.clear();
         nextRefreshAt.clear();
         refreshInProgress.clear();
-        placeholderManager = null;
+        refreshAgain.clear();
+        eventBus = null;
     }
 
     private record OnlineFriend(String name, String serverName) {

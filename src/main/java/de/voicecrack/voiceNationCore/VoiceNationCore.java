@@ -116,6 +116,7 @@ public class VoiceNationCore {
     @Subscribe
     public void onShutdown(com.velocitypowered.api.event.proxy.ProxyShutdownEvent event) {
         if (tabPlaceholderHook != null) {
+            server.getEventManager().unregisterListener(this, tabPlaceholderHook);
             tabPlaceholderHook.close();
             tabPlaceholderHook = null;
         }
@@ -132,9 +133,15 @@ public class VoiceNationCore {
         TabPlaceholderHook hook = new TabPlaceholderHook(server, friendManager, partyManager, logger);
         try {
             hook.register();
+            server.getEventManager().register(this, hook);
             tabPlaceholderHook = hook;
             logger.info("TAB placeholder integration initialized.");
         } catch (Exception | LinkageError exception) {
+            try {
+                server.getEventManager().unregisterListener(this, hook);
+            } catch (RuntimeException | LinkageError unregisterError) {
+                logger.warn("Could not unregister the partially initialized TAB listener.", unregisterError);
+            }
             hook.close();
             logger.warn("TAB is present but its placeholder integration could not be initialized; continuing without it.",
                     exception);

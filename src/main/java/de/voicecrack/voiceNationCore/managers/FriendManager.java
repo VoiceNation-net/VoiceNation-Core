@@ -11,15 +11,26 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 public final class FriendManager {
     public record PlayerRecord(UUID uuid, String username, boolean bedrock) {}
     private final ProxyServer server;
     private final Database database;
+    private final List<BiConsumer<UUID, UUID>> friendChangeListeners = new CopyOnWriteArrayList<>();
 
     public FriendManager(ProxyServer server, Database database) {
         this.server = server;
         this.database = database;
+    }
+
+    public void addFriendChangeListener(BiConsumer<UUID, UUID> listener) {
+        friendChangeListeners.add(listener);
+    }
+
+    public void removeFriendChangeListener(BiConsumer<UUID, UUID> listener) {
+        friendChangeListeners.remove(listener);
     }
 
     public CompletableFuture<Void> updatePlayer(Player player, boolean bedrock) {
@@ -110,7 +121,7 @@ public final class FriendManager {
                 throw new IllegalStateException(exception);
             }
             return null;
-        });
+        }).thenRun(() -> notifyFriendChange(receiver, sender));
     }
 
     public CompletableFuture<Void> deny(UUID receiver, UUID sender) {
@@ -136,7 +147,7 @@ public final class FriendManager {
                 if (statement.executeUpdate() == 0) throw new IllegalStateException("Those players are not friends.");
             }
             return null;
-        });
+        }).thenRun(() -> notifyFriendChange(first, second));
     }
 
     public CompletableFuture<List<PlayerRecord>> list(UUID player) {
@@ -177,6 +188,12 @@ public final class FriendManager {
             }
             return names;
         });
+    }
+
+    private void notifyFriendChange(UUID first, UUID second) {
+        for (BiConsumer<UUID, UUID> listener : friendChangeListeners) {
+            listener.accept(first, second);
+        }
     }
 
     private static boolean isBedrockName(String name) {
