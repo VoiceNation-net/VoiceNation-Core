@@ -28,6 +28,7 @@ java {
 tasks {
     shadowJar {
         archiveClassifier.set("")
+        mergeServiceFiles()
         relocate("com.zaxxer.hikari", "de.voicecrack.voiceNationCore.libs.hikari")
         relocate("org.mariadb.jdbc", "de.voicecrack.voiceNationCore.libs.mariadb")
     }
