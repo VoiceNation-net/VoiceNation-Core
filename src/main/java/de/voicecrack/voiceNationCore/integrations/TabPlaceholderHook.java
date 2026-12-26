@@ -319,10 +319,26 @@ public final class TabPlaceholderHook implements AutoCloseable {
     }
 
     private void unregisterPlaceholders() {
-        if (placeholderManager != null) {
+        PlaceholderManager currentManager;
+        try {
+            TabAPI tabApi = TabAPI.getInstance();
+            if (tabApi == null) {
+                placeholders.clear();
+                placeholderManager = null;
+                return;
+            }
+            currentManager = tabApi.getPlaceholderManager();
+        } catch (RuntimeException | LinkageError exception) {
+            placeholders.clear();
+            placeholderManager = null;
+            return;
+        }
+        if (currentManager != null) {
             for (PlayerPlaceholder placeholder : placeholders) {
                 try {
-                    placeholderManager.unregisterPlaceholder(placeholder);
+                    currentManager.unregisterPlaceholder(placeholder);
+                } catch (IllegalStateException ignored) {
+                    // TAB has already discarded this placeholder, usually during reload or shutdown.
                 } catch (RuntimeException | LinkageError exception) {
                     logger.warn("Could not unregister TAB placeholder {}.", placeholder.getIdentifier(), exception);
                 }

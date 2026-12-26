@@ -27,7 +27,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.2.4",
+        version = "1.2.5",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),

@@ -242,7 +242,7 @@ public final class CoreListener {
             return;
         }
         try {
-            target.ping().orTimeout(3, TimeUnit.SECONDS)
+            target.ping().orTimeout(800, TimeUnit.MILLISECONDS)
                     .handle((ignored, error) -> error == null)
                     .thenAccept(available -> sendServerStatus(viewerId, args[1], args[2], available, false));
         } catch (RuntimeException exception) {
