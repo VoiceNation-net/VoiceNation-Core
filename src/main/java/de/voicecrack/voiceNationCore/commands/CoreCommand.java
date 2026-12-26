@@ -2,6 +2,7 @@ package de.voicecrack.voiceNationCore.commands;
 
 import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
+import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -20,9 +21,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 public final class CoreCommand implements SimpleCommand {
+    private static final UUID CONSOLE_UUID = new UUID(0L, 0L);
     private static final List<String> FRIEND_SUBCOMMANDS = List.of("add", "accept", "deny", "remove", "jump", "list");
     private static final List<String> PARTY_SUBCOMMANDS = List.of("invite", "accept", "deny", "kick", "promote", "leave", "list", "private");
     private static final List<String> DIRECT_PUNISHMENT_DURATIONS =
@@ -64,29 +67,37 @@ public final class CoreCommand implements SimpleCommand {
         CommandSource source = invocation.source();
         String root = invocation.alias().toLowerCase(Locale.ROOT);
         String[] args = invocation.arguments();
-        if (!(source instanceof Player player)) {
-            source.sendMessage(Text.message("<red>This command can only be used by a player."));
-            return;
-        }
         try {
-            switch (root) {
-                case "friend", "f" -> friend(player, args);
-                case "party", "p" -> party(player, args, root.equals("p"));
-                case "hub", "lobby", "l" -> connectLobby(player);
-                case "leave" -> leave(player);
-                case "punish" -> punish(player, args);
-                case "checkpunish" -> checkPunish(player, args);
-                case "unpunish" -> unpunish(player, args);
-                case "ban", "mute", "kick", "warn" -> directPunish(player, root, args);
-                case "report" -> report(player, args);
-                case "reports" -> showReports(player);
-                case "reportreview" -> reviewReport(player, args);
-                case "reportdeny" -> denyReport(player, args);
-                case "reportaccept" -> acceptReport(player, args);
-                default -> player.sendMessage(Text.message("<red>Unknown command."));
+            if (source instanceof Player player) {
+                switch (root) {
+                    case "friend", "f" -> friend(player, args);
+                    case "party", "p" -> party(player, args, root.equals("p"));
+                    case "hub", "lobby", "l" -> connectLobby(player);
+                    case "leave" -> leave(player);
+                    case "punish" -> punish(source, args);
+                    case "checkpunish" -> checkPunish(source, args);
+                    case "unpunish" -> unpunish(source, args);
+                    case "ban", "mute", "kick", "warn" -> directPunish(source, root, args);
+                    case "report" -> report(player, args);
+                    case "reports" -> showReports(player);
+                    case "reportreview" -> reviewReport(player, args);
+                    case "reportdeny" -> denyReport(player, args);
+                    case "reportaccept" -> acceptReport(player, args);
+                    default -> player.sendMessage(Text.message("<red>Unknown command."));
+                }
+            } else if (source instanceof ConsoleCommandSource) {
+                switch (root) {
+                    case "punish" -> punish(source, args);
+                    case "checkpunish" -> checkPunish(source, args);
+                    case "unpunish" -> unpunish(source, args);
+                    case "ban", "mute", "kick", "warn" -> directPunish(source, root, args);
+                    default -> source.sendMessage(Text.message("<red>This command can only be used by a player."));
+                }
+            } else {
+                source.sendMessage(Text.message("<red>This command can only be used by a player."));
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
-            player.sendMessage(Text.message("<red>" + Text.escape(exception.getMessage())));
+            source.sendMessage(Text.message("<red>" + Text.escape(exception.getMessage())));
         }
     }
 
@@ -271,6 +282,14 @@ public final class CoreCommand implements SimpleCommand {
     }
 
     private void connect(Player player, RegisteredServer destination) {
+        if (player.getCurrentServer().map(connection ->
+                connection.getServer().getServerInfo().getName()
+                        .equalsIgnoreCase(destination.getServerInfo().getName())).orElse(false)) {
+            player.sendMessage(Text.message("You are already connected to this server."));
+            player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.bell"),
+                    Sound.Source.MASTER, 1f, 1f));
+            return;
+        }
         player.createConnectionRequest(destination).connect().whenComplete((result, error) -> {
             if (error != null || result == null
                     || (!result.isSuccessful()
@@ -280,20 +299,30 @@ public final class CoreCommand implements SimpleCommand {
         });
     }
 
-    private void punish(Player moderator, String[] args) {
+    private void punish(CommandSource moderator, String[] args) {
         if (!moderator.hasPermission("voicenation.staff.punish")) {
             moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
             return;
         }
         if (args.length < 1) {
-            usageError(moderator, "/punish <player> <category> <reason>");
+            if (moderator instanceof ConsoleCommandSource) {
+                moderator.sendMessage(Text.message("<gray>Usage: <white>/punish <player> <category> <reason>. "
+                        + "Use a player client to open the punishment GUI."));
+            } else {
+                usageError(moderator, "/punish <player> <category> <reason>");
+            }
             return;
         }
         if (args.length == 2 && args[1].startsWith("report:")) {
             try {
                 int reportId = Integer.parseInt(args[1].substring("report:".length()));
                 if (reportId <= 0) throw new NumberFormatException();
-                requestReportPunishGui(moderator, reportId);
+                if (moderator instanceof Player player) {
+                    requestReportPunishGui(player, reportId);
+                } else {
+                    moderator.sendMessage(Text.message("<red>Opening a report punishment GUI requires a player client. "
+                            + "Use /punish <player> <category> <reason> from the console."));
+                }
             } catch (NumberFormatException exception) {
                 moderator.sendMessage(Text.message("<red>Report ID must be a positive number."));
             }
@@ -306,7 +335,12 @@ public final class CoreCommand implements SimpleCommand {
                 return;
             }
             if (args.length == 1) {
-                requestPunishGui(moderator, target.get());
+                if (moderator instanceof Player player) {
+                    requestPunishGui(player, target.get());
+                } else {
+                    moderator.sendMessage(Text.message("<red>Opening a punishment GUI requires a player client. "
+                            + "Provide a category and reason: /punish <player> <category> <reason>."));
+                }
                 return;
             }
             String category = args[1].toLowerCase(Locale.ROOT);
@@ -323,7 +357,7 @@ public final class CoreCommand implements SimpleCommand {
                 usageError(moderator, "/punish <player> <category> <reason>");
                 return;
             }
-            punishments.punish(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+            punishments.punish(moderatorUuid(moderator), moderatorName(moderator), target.get(),
                     category, reason, null).whenComplete((applied, punishError) ->
                     complete(moderator, punishError, () -> moderator.sendMessage(Text.message("<green>Applied <white>" +
                             applied.punishment().type() + "</white> punishment <#FF55FF>#" + applied.punishment().id() +
@@ -331,7 +365,7 @@ public final class CoreCommand implements SimpleCommand {
         });
     }
 
-    private void checkPunish(Player moderator, String[] args) {
+    private void checkPunish(CommandSource moderator, String[] args) {
         if (!moderator.hasPermission("voicenation.staff.check")) {
             moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
             return;
@@ -367,7 +401,7 @@ public final class CoreCommand implements SimpleCommand {
         });
     }
 
-    private void unpunish(Player moderator, String[] args) {
+    private void unpunish(CommandSource moderator, String[] args) {
         if (!moderator.hasPermission("voicenation.staff.unpunish")) {
             moderator.sendMessage(Text.message("<red>You do not have permission to use this command."));
             return;
@@ -378,15 +412,19 @@ public final class CoreCommand implements SimpleCommand {
         }
         try {
             int id = Integer.parseInt(args[0]);
-            String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
-            punishments.revoke(id, moderator.getUniqueId(), moderator.getUsername(), reason).whenComplete((ignored, error) ->
+            String reason = String.join(" ", Arrays.copyOfRange(args, 1, args.length)).strip();
+            if (reason.isBlank()) {
+                moderator.sendMessage(Text.message("<gray>Usage: <white>/unpunish <id> <reason>"));
+                return;
+            }
+            punishments.revoke(id, moderatorUuid(moderator), moderatorName(moderator), reason).whenComplete((ignored, error) ->
                     complete(moderator, error, () -> moderator.sendMessage(Text.message("<green>Punishment <white>#" + id + "</white> revoked."))));
         } catch (NumberFormatException exception) {
             moderator.sendMessage(Text.message("<red>Punishment ID must be a number."));
         }
     }
 
-    private void directPunish(Player moderator, String type, String[] args) {
+    private void directPunish(CommandSource moderator, String type, String[] args) {
         boolean hasDuration = type.equals("ban") || type.equals("mute");
         int categoryIndex = hasDuration ? 2 : 1;
         String usage = hasDuration
@@ -417,7 +455,7 @@ public final class CoreCommand implements SimpleCommand {
                 return;
             }
             if (categoryConfigured) {
-                punishments.punishDirect(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+                punishments.punishDirect(moderatorUuid(moderator), moderatorName(moderator), target.get(),
                                 type, duration, categoryKey, reason)
                         .whenComplete((applied, punishError) -> complete(moderator, punishError, () ->
                                 moderator.sendMessage(Text.message("<green>Applied <white>" +
@@ -425,7 +463,7 @@ public final class CoreCommand implements SimpleCommand {
                                         applied.punishment().id() + " <gray>(manual direct punishment)."))));
                 return;
             }
-            punishments.punishDirect(moderator.getUniqueId(), moderator.getUsername(), target.get(),
+            punishments.punishDirect(moderatorUuid(moderator), moderatorName(moderator), target.get(),
                             type, duration, reason, "")
                     .whenComplete((applied, punishError) -> complete(moderator, punishError, () ->
                             moderator.sendMessage(Text.message("<green>Applied <white>" +
@@ -790,21 +828,31 @@ public final class CoreCommand implements SimpleCommand {
         return value.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT));
     }
 
-    private static void complete(Player player, Throwable error, Runnable success) {
-        if (error != null) error(player, error);
+    private static UUID moderatorUuid(CommandSource moderator) {
+        return moderator instanceof Player player ? player.getUniqueId() : CONSOLE_UUID;
+    }
+
+    private static String moderatorName(CommandSource moderator) {
+        return moderator instanceof Player player ? player.getUsername() : "Console";
+    }
+
+    private static void complete(CommandSource source, Throwable error, Runnable success) {
+        if (error != null) error(source, error);
         else success.run();
     }
 
-    private static void usageError(Player player, String usage) {
-        player.sendMessage(Text.message("<red>Usage: <white>" + Text.escape(usage)));
-        player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.bass"),
-                Sound.Source.MASTER, 1f, 0.7f));
+    private static void usageError(CommandSource source, String usage) {
+        source.sendMessage(Text.message("<red>Usage: <white>" + Text.escape(usage)));
+        if (source instanceof Player player) {
+            player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.bass"),
+                    Sound.Source.MASTER, 1f, 0.7f));
+        }
     }
 
-    private static void error(Player player, Throwable error) {
+    private static void error(CommandSource source, Throwable error) {
         Throwable cause = error;
         while (cause.getCause() != null && cause instanceof java.util.concurrent.CompletionException) cause = cause.getCause();
         String message = cause.getMessage() == null ? "The operation failed." : cause.getMessage();
-        player.sendMessage(Text.message("<red>" + Text.escape(message)));
+        source.sendMessage(Text.message("<red>" + Text.escape(message)));
     }
 }

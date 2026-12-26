@@ -230,26 +230,34 @@ public final class CoreListener {
             logger.warn("Ignoring a server status request with an invalid viewer header.");
             return;
         }
+        String currentServer = sender.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (currentServer.equalsIgnoreCase(args[2])) {
+            sendServerStatus(viewerId, args[1], args[2], true, true);
+            return;
+        }
         RegisteredServer target = server.getServer(args[2]).orElse(null);
         if (target == null) {
-            sendServerStatus(viewerId, args[1], args[2], false);
+            sendServerStatus(viewerId, args[1], args[2], false, false);
             return;
         }
         try {
             target.ping().orTimeout(3, TimeUnit.SECONDS)
                     .handle((ignored, error) -> error == null)
-                    .thenAccept(available -> sendServerStatus(viewerId, args[1], args[2], available));
+                    .thenAccept(available -> sendServerStatus(viewerId, args[1], args[2], available, false));
         } catch (RuntimeException exception) {
             logger.debug("Could not check availability of backend {}.", args[2], exception);
-            sendServerStatus(viewerId, args[1], args[2], false);
+            sendServerStatus(viewerId, args[1], args[2], false, false);
         }
     }
 
-    private void sendServerStatus(UUID viewerId, String viewerName, String targetName, boolean available) {
+    private void sendServerStatus(UUID viewerId, String viewerName, String targetName, boolean available,
+                                  boolean alreadyConnected) {
         server.getPlayer(viewerId).filter(player -> player.getUsername().equals(viewerName))
                 .flatMap(Player::getCurrentServer)
                 .ifPresent(connection -> bridge.send(connection.getServer(), "SERVER_STATUS_RESPONSE",
-                        viewerId.toString(), viewerName, targetName, Boolean.toString(available)));
+                        viewerId.toString(), viewerName, targetName, Boolean.toString(available),
+                        Boolean.toString(alreadyConnected)));
     }
 
     private void runProxyCommand(String[] args) {

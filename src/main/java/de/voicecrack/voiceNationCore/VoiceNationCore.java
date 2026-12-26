@@ -2,6 +2,7 @@ package de.voicecrack.voiceNationCore;
 
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.Dependency;
@@ -26,7 +27,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.2.3",
+        version = "1.2.4",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -124,6 +125,13 @@ public class VoiceNationCore {
             database.close();
         }
         server.getChannelRegistrar().unregister(CHANNEL);
+    }
+
+    @Subscribe
+    public void onDisconnect(DisconnectEvent event) {
+        if (partyManager != null) {
+            partyManager.leaveOnDisconnect(event.getPlayer().getUniqueId(), event.getPlayer().getUsername());
+        }
     }
 
     private void initializeTabPlaceholderHook() {

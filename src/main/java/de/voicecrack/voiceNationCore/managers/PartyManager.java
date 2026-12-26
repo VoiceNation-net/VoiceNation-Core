@@ -95,6 +95,10 @@ public final class PartyManager {
     }
 
     public synchronized void leave(UUID player) {
+        leave(player, name(player));
+    }
+
+    private void leave(UUID player, String playerName) {
         Party party = parties.remove(player);
         if (party == null) throw new IllegalStateException("You are not in a party.");
         party.members.remove(player);
@@ -108,8 +112,12 @@ public final class PartyManager {
             if (party.privateMode) setPrivateServer(party, true);
             broadcast(party, "<gray>The party leader left. " + Text.escape(name(next)) + " is now the leader.");
         } else {
-            broadcast(party, "<gray>" + Text.escape(name(player)) + " left the party.");
+            broadcast(party, "<gray>" + Text.escape(playerName) + " left the party.");
         }
+    }
+
+    public synchronized void leaveOnDisconnect(UUID player, String playerName) {
+        if (parties.containsKey(player)) leave(player, playerName);
     }
 
     public synchronized void togglePrivate(Player leader) {
@@ -177,22 +185,28 @@ public final class PartyManager {
 
     private void setPrivateServer(Party party, boolean enabled) {
         String oldName = party.privateServer;
+        if (!enabled) {
+            String reserved = oldName != null ? oldName : server.getPlayer(party.leader)
+                    .flatMap(Player::getCurrentServer)
+                    .map(connection -> connection.getServer().getServerInfo().getName()).orElse(null);
+            if (reserved != null) {
+                server.getServer(reserved).ifPresent(old ->
+                        bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
+                privateServers.remove(reserved);
+            }
+            party.privateServer = null;
+            return;
+        }
         server.getPlayer(party.leader).flatMap(Player::getCurrentServer).ifPresent(connection -> {
             String currentName = connection.getServer().getServerInfo().getName();
-            if (enabled) {
-                if (oldName != null && !oldName.equals(currentName)) {
-                    server.getServer(oldName).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
-                    privateServers.remove(oldName);
-                }
-                party.privateServer = currentName;
-                privateServers.add(currentName);
-                bridge.send(connection.getServer(), "PARTY_RESERVE_PRIVATE", "true", party.leader.toString());
-            } else {
-                String reserved = oldName == null ? currentName : oldName;
-                server.getServer(reserved).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
-                privateServers.remove(reserved);
-                party.privateServer = null;
+            if (oldName != null && !oldName.equals(currentName)) {
+                server.getServer(oldName).ifPresent(old ->
+                        bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
+                privateServers.remove(oldName);
             }
+            party.privateServer = currentName;
+            privateServers.add(currentName);
+            bridge.send(connection.getServer(), "PARTY_RESERVE_PRIVATE", "true", party.leader.toString());
         });
     }
 
