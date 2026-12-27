@@ -19,6 +19,7 @@ import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
+import de.voicecrack.voiceNationCore.managers.SessionTracker;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import org.slf4j.Logger;
 
@@ -27,7 +28,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.2.5",
+        version = "1.3.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -51,6 +52,7 @@ public class VoiceNationCore {
     private ReportManager reportManager;
     private TabPlaceholderHook tabPlaceholderHook;
     private PluginMessageBridge bridge;
+    private SessionTracker sessionTracker;
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
     @Inject
@@ -87,13 +89,15 @@ public class VoiceNationCore {
         api = new de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI(
                 friendManager, partyManager, punishmentManager, reportManager, auditLogs
         );
+        sessionTracker = new SessionTracker(server, database, api, logger);
 
         server.getChannelRegistrar().register(CHANNEL);
         server.getEventManager().register(this, new CoreListener(
                 server, database, config, bridge, friendManager, partyManager,
-                punishmentManager, reportManager, chatBuffer, logger
+                punishmentManager, reportManager, chatBuffer, sessionTracker, logger
         ));
-        CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager, reportManager, bridge);
+        CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager,
+                reportManager, bridge, sessionTracker);
         server.getCommandManager().register("friend", command, "f");
         server.getCommandManager().register("party", command, "p");
         server.getCommandManager().register("hub", command);
@@ -111,6 +115,11 @@ public class VoiceNationCore {
         server.getCommandManager().register("reportreview", command);
         server.getCommandManager().register("reportdeny", command);
         server.getCommandManager().register("reportaccept", command);
+        server.getCommandManager().register("playtime", command);
+        server.getCommandManager().register("alts", command);
+        server.getCommandManager().register("sessions", command);
+        server.getCommandManager().register("punishments", command);
+        server.getCommandManager().register("adminspectate", command);
         logger.info("VoiceNation-Core initialized.");
     }
 
@@ -121,6 +130,13 @@ public class VoiceNationCore {
             tabPlaceholderHook.close();
             tabPlaceholderHook = null;
         }
+        if (sessionTracker != null) {
+            try {
+                sessionTracker.finishAll(server.getAllPlayers()).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception exception) {
+                logger.error("Could not save all active player sessions during proxy shutdown.", exception);
+            }
+        }
         if (database != null) {
             database.close();
         }
@@ -129,6 +145,9 @@ public class VoiceNationCore {
 
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
+        if (sessionTracker != null) {
+            sessionTracker.finish(event.getPlayer().getUniqueId());
+        }
         if (partyManager != null) {
             partyManager.leaveOnDisconnect(event.getPlayer().getUniqueId(), event.getPlayer().getUsername());
         }

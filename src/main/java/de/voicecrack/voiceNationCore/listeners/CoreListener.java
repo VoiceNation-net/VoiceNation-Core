@@ -22,6 +22,7 @@ import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
+import de.voicecrack.voiceNationCore.managers.SessionTracker;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import de.voicecrack.voiceNationCore.util.Text;
 import org.slf4j.Logger;
@@ -45,11 +46,12 @@ public final class CoreListener {
     private final PunishmentManager punishments;
     private final ReportManager reports;
     private final ChatBufferManager chatBuffer;
+    private final SessionTracker sessions;
     private final Logger logger;
 
     public CoreListener(ProxyServer server, Database database, PluginConfig config, PluginMessageBridge bridge,
                         FriendManager friends, PartyManager parties, PunishmentManager punishments,
-                        ReportManager reports, ChatBufferManager chatBuffer, Logger logger) {
+                        ReportManager reports, ChatBufferManager chatBuffer, SessionTracker sessions, Logger logger) {
         this.server = server;
         this.database = database;
         this.config = config;
@@ -59,6 +61,7 @@ public final class CoreListener {
         this.punishments = punishments;
         this.reports = reports;
         this.chatBuffer = chatBuffer;
+        this.sessions = sessions;
         this.logger = logger;
     }
 
@@ -79,6 +82,7 @@ public final class CoreListener {
     @Subscribe
     public void onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
+        sessions.start(player);
         boolean bedrock = player.getUsername().startsWith(".");
         friends.updatePlayer(player, bedrock).whenComplete((ignored, error) -> {
             if (error != null) logger.error("Unable to update player cache for {}.", player.getUsername(), error);

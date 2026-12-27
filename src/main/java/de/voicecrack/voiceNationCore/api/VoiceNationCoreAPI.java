@@ -9,17 +9,21 @@ import de.voicecrack.voiceNationCore.models.ReportData;
 
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 
 public final class VoiceNationCoreAPI {
     private static volatile VoiceNationCoreAPI instance;
     private static final UUID DISCORD_MODERATOR_UUID = new UUID(0L, 0L);
+    private static final System.Logger LOGGER = System.getLogger(VoiceNationCoreAPI.class.getName());
 
     private final FriendManager friends;
     private final PartyManager parties;
     private final PunishmentManager punishments;
     private final ReportManager reports;
     private final AuditLogDispatcher auditLogs;
+    private final CopyOnWriteArrayList<BanEvasionAlertListener> banEvasionListeners =
+            new CopyOnWriteArrayList<>();
 
     public VoiceNationCoreAPI(FriendManager friends, PartyManager parties, PunishmentManager punishments,
                               ReportManager reports, AuditLogDispatcher auditLogs) {
@@ -74,6 +78,24 @@ public final class VoiceNationCoreAPI {
 
     public void unregisterAuditLogListener(AuditLogListener listener) {
         auditLogs.unregister(listener);
+    }
+
+    public void registerBanEvasionAlertListener(BanEvasionAlertListener listener) {
+        banEvasionListeners.addIfAbsent(listener);
+    }
+
+    public void unregisterBanEvasionAlertListener(BanEvasionAlertListener listener) {
+        banEvasionListeners.remove(listener);
+    }
+
+    public void publishBanEvasionAlert(BanEvasionAlert alert) {
+        for (BanEvasionAlertListener listener : banEvasionListeners) {
+            try {
+                listener.onBanEvasionAlert(alert);
+            } catch (RuntimeException exception) {
+                LOGGER.log(System.Logger.Level.ERROR, "A ban-evasion alert listener failed.", exception);
+            }
+        }
     }
 
     public CompletableFuture<Optional<ReportData>> getReport(int reportId) {

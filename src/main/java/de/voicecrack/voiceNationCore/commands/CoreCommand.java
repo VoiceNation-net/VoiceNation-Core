@@ -13,6 +13,7 @@ import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
+import de.voicecrack.voiceNationCore.managers.SessionTracker;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import de.voicecrack.voiceNationCore.util.Text;
 
@@ -22,6 +23,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.concurrent.CompletableFuture;
 
 public final class CoreCommand implements SimpleCommand {
@@ -37,9 +41,13 @@ public final class CoreCommand implements SimpleCommand {
     private final PunishmentManager punishments;
     private final ReportManager reports;
     private final PluginMessageBridge bridge;
+    private final SessionTracker sessions;
+    private static final DateTimeFormatter DATE_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     public CoreCommand(ProxyServer server, PluginConfig config, FriendManager friends, PartyManager parties,
-                      PunishmentManager punishments, ReportManager reports, PluginMessageBridge bridge) {
+                      PunishmentManager punishments, ReportManager reports, PluginMessageBridge bridge,
+                      SessionTracker sessions) {
         this.server = server;
         this.config = config;
         this.friends = friends;
@@ -47,6 +55,7 @@ public final class CoreCommand implements SimpleCommand {
         this.punishments = punishments;
         this.reports = reports;
         this.bridge = bridge;
+        this.sessions = sessions;
     }
 
     @Override
@@ -58,6 +67,9 @@ public final class CoreCommand implements SimpleCommand {
             case "reportreview", "reports" -> invocation.source().hasPermission("voicenation.staff.reports");
             case "reportdeny", "reportaccept" -> invocation.source().hasPermission("voicenation.staff.punish");
             case "ban", "mute", "kick", "warn" -> invocation.source().hasPermission("voicenation.staff.directpunish");
+            case "alts", "sessions", "punishments" ->
+                    invocation.source().hasPermission("voicenation.staff.check");
+            case "adminspectate" -> invocation.source().hasPermission("voicenation.staff.spectate");
             default -> true;
         };
     }
@@ -68,6 +80,30 @@ public final class CoreCommand implements SimpleCommand {
         String root = invocation.alias().toLowerCase(Locale.ROOT);
         String[] args = invocation.arguments();
         try {
+            switch (root) {
+                case "playtime" -> {
+                    showPlaytime(source, args);
+                    return;
+                }
+                case "alts" -> {
+                    showAlts(source, args);
+                    return;
+                }
+                case "sessions" -> {
+                    showSessions(source, args);
+                    return;
+                }
+                case "punishments" -> {
+                    showPunishments(source, args);
+                    return;
+                }
+                case "adminspectate" -> {
+                    adminSpectate(source, args);
+                    return;
+                }
+                default -> {
+                }
+            }
             if (source instanceof Player player) {
                 switch (root) {
                     case "friend", "f" -> friend(player, args);
@@ -85,6 +121,7 @@ public final class CoreCommand implements SimpleCommand {
                     case "reportaccept" -> acceptReport(player, args);
                     default -> player.sendMessage(Text.message("<red>Unknown command."));
                 }
+
             } else if (source instanceof ConsoleCommandSource) {
                 switch (root) {
                     case "punish" -> punish(source, args);
@@ -99,6 +136,178 @@ public final class CoreCommand implements SimpleCommand {
         } catch (IllegalArgumentException | IllegalStateException exception) {
             source.sendMessage(Text.message("<red>" + Text.escape(exception.getMessage())));
         }
+    }
+
+    private void showPlaytime(CommandSource source, String[] args) {
+        if (args.length > 1 || (args.length == 0 && !(source instanceof Player))) {
+            usageError(source, "/playtime [player]");
+            return;
+        }
+        String name = args.length == 0 ? ((Player) source).getUsername() : args[0];
+        friends.findPlayer(name).whenComplete((target, lookupError) -> {
+            if (lookupError != null) {
+                error(source, lookupError);
+            } else if (target.isEmpty()) {
+                source.sendMessage(Text.message("<red>Player was not found."));
+            } else {
+                UUID uuid = target.get().uuid();
+                sessions.storedPlaytime(uuid).whenComplete((stored, error) -> complete(source, error, () ->
+                        source.sendMessage(Text.message("<yellow>" + Text.escape(target.get().username())
+                                + " <gray>has played for <white>"
+                                + formatDuration(stored + sessions.currentSessionSeconds(uuid)) + "</white>."))));
+            }
+        });
+    }
+
+    private void showAlts(CommandSource source, String[] args) {
+        if (args.length != 1) {
+            usageError(source, "/alts <player>");
+            return;
+        }
+        friends.findPlayer(args[0]).whenComplete((target, lookupError) -> {
+            if (lookupError != null) {
+                error(source, lookupError);
+            } else if (target.isEmpty()) {
+                source.sendMessage(Text.message("<red>Player was not found."));
+            } else {
+                sessions.alts(target.get().uuid()).whenComplete((alts, error) -> complete(source, error, () -> {
+                    source.sendMessage(Text.message("<#FF55FF>Accounts sharing past IPs with <white>"
+                            + Text.escape(target.get().username()) + "</white>:"));
+                    if (alts.isEmpty()) source.sendMessage(Text.message("<gray>No other accounts were found."));
+                    for (SessionTracker.AltRecord alt : alts) {
+                        boolean online = server.getPlayer(alt.uuid()).isPresent();
+                        String status = online ? "<green>Online</green>"
+                                : alt.banned() ? "<red>Banned</red>" : "<gray>Offline</gray>";
+                        source.sendMessage(Text.message("<gray>" + Text.escape(alt.username()) + " <dark_gray>("
+                                + alt.uuid() + ") <gray>┃ " + status + " <dark_gray>┃ <gray>Last seen: <white>"
+                                + formatDate(alt.lastSeen())));
+                    }
+                }));
+            }
+        });
+    }
+
+    private void showSessions(CommandSource source, String[] args) {
+        if (args.length != 1) {
+            usageError(source, "/sessions <player>");
+            return;
+        }
+        friends.findPlayer(args[0]).whenComplete((target, lookupError) -> {
+            if (lookupError != null) {
+                error(source, lookupError);
+            } else if (target.isEmpty()) {
+                source.sendMessage(Text.message("<red>Player was not found."));
+            } else {
+                sessions.sessions(target.get().uuid()).whenComplete((records, error) -> complete(source, error, () -> {
+                    source.sendMessage(Text.message("<#FF55FF>Recent sessions for <white>"
+                            + Text.escape(target.get().username()) + "</white>:"));
+                    if (records.isEmpty()) source.sendMessage(Text.message("<gray>No sessions were found."));
+                    for (SessionTracker.SessionRecord record : records) {
+                        String logout = record.logoutAt() == null ? "Online" : formatDate(record.logoutAt());
+                        source.sendMessage(Text.message("<gray>Login: <white>" + formatDate(record.loginAt())
+                                + " <dark_gray>┃ <gray>Logout: <white>" + logout + " <dark_gray>┃ "
+                                + "<gray>Duration: <white>" + formatDuration(record.durationSeconds())
+                                + " <dark_gray>┃ <gray>IP: <white>" + Text.escape(record.ipAddress())));
+                    }
+                }));
+            }
+        });
+    }
+
+    private void showPunishments(CommandSource source, String[] args) {
+        if (args.length != 1) {
+            usageError(source, "/punishments <player>");
+            return;
+        }
+        friends.findPlayer(args[0]).whenComplete((target, lookupError) -> {
+            if (lookupError != null) {
+                error(source, lookupError);
+            } else if (target.isEmpty()) {
+                source.sendMessage(Text.message("<red>Player was not found."));
+            } else {
+                punishments.history(target.get().uuid()).whenComplete((history, error) -> complete(source, error, () -> {
+                    source.sendMessage(Text.message("<#FF55FF>Punishment history for <white>"
+                            + Text.escape(target.get().username()) + "</white>:"));
+                    if (history.isEmpty()) source.sendMessage(Text.message("<gray>No punishments were found."));
+                    long now = System.currentTimeMillis();
+                    for (var punishment : history) {
+                        String status = punishment.revokedBy() != null ? "REVOKED"
+                                : punishment.active() && (punishment.expiresAt() == 0
+                                || punishment.expiresAt() > now) ? "ACTIVE" : "EXPIRED";
+                        String color = status.equals("ACTIVE") ? "green"
+                                : status.equals("EXPIRED") ? "gray" : "red";
+                        source.sendMessage(Text.message("<#FF55FF>#" + punishment.id() + "</#FF55FF> "
+                                + "<gray>" + Text.escape(punishment.type()) + " <dark_gray>┃ <gray>Category: <white>"
+                                + Text.escape(punishment.category()) + " <dark_gray>┃ <gray>Reason: <white>"
+                                + Text.escape(punishment.reason()) + " <dark_gray>┃ <gray>Evidence: <white>"
+                                + Text.escape(punishment.evidence()) + " <dark_gray>┃ <gray>Moderator: <white>"
+                                + Text.escape(punishment.moderatorName()) + " <dark_gray>┃ <gray>Date: <white>"
+                                + formatDate(Instant.ofEpochMilli(punishment.createdAt()))
+                                + " <dark_gray>┃ <" + color + ">" + status + "</" + color + ">"));
+                    }
+                }));
+            }
+        });
+    }
+
+    private void adminSpectate(CommandSource source, String[] args) {
+        if (!(source instanceof Player admin)) {
+            source.sendMessage(Text.message("<red>This command can only be used by a player."));
+            return;
+        }
+        if (args.length > 1) {
+            usageError(source, "/adminspectate [player|off]");
+            return;
+        }
+        if (args.length == 0 || args[0].equalsIgnoreCase("off")) {
+            boolean sent = admin.getCurrentServer().map(connection ->
+                    bridge.send(connection.getServer(), "ADMIN_SPECTATE_STOP", admin.getUniqueId().toString()))
+                    .orElse(false);
+            admin.sendMessage(Text.message(sent ? "<gray>Admin spectate stop requested."
+                    : "<red>Could not reach your current server."));
+            return;
+        }
+        server.getPlayer(args[0]).ifPresentOrElse(target -> target.getCurrentServer().ifPresentOrElse(connection -> {
+            RegisteredServer destination = connection.getServer();
+            boolean sameServer = admin.getCurrentServer().map(current ->
+                    current.getServer().getServerInfo().getName()
+                            .equalsIgnoreCase(destination.getServerInfo().getName())).orElse(false);
+            if (sameServer) {
+                sendAdminSpectateStart(admin, target, destination);
+                return;
+            }
+            admin.createConnectionRequest(destination).connect().whenComplete((result, error) -> {
+                if (error != null || result == null || !result.isSuccessful()) {
+                    admin.sendMessage(Text.message("<red>Could not connect you to the target's server."));
+                } else {
+                    sendAdminSpectateStart(admin, target, destination);
+                }
+            });
+        }, () -> admin.sendMessage(Text.message("<red>The target is not connected to a server."))),
+                () -> admin.sendMessage(Text.message("<red>That player is not online.")));
+    }
+
+    private void sendAdminSpectateStart(Player admin, Player target, RegisteredServer destination) {
+        boolean sent = bridge.send(destination, "ADMIN_SPECTATE_START",
+                admin.getUniqueId().toString(), target.getUniqueId().toString());
+        admin.sendMessage(Text.message(sent ? "<green>Admin spectate started for <white>"
+                + Text.escape(target.getUsername()) + "</white>."
+                : "<red>Could not start admin spectate on the target's server."));
+    }
+
+    private static String formatDuration(long seconds) {
+        long days = seconds / 86_400;
+        long hours = seconds % 86_400 / 3_600;
+        long minutes = seconds % 3_600 / 60;
+        long remainingSeconds = seconds % 60;
+        return (days > 0 ? days + "d " : "")
+                + (hours > 0 || days > 0 ? hours + "h " : "")
+                + (minutes > 0 || hours > 0 || days > 0 ? minutes + "m " : "")
+                + remainingSeconds + "s";
+    }
+
+    private static String formatDate(Instant instant) {
+        return DATE_FORMAT.format(instant);
     }
 
     private void friend(Player player, String[] args) {
@@ -713,10 +922,18 @@ public final class CoreCommand implements SimpleCommand {
     @Override
     public CompletableFuture<List<String>> suggestAsync(Invocation invocation) {
         if (!hasPermission(invocation)) return CompletableFuture.completedFuture(List.of());
-        if (!(invocation.source() instanceof Player player)) return CompletableFuture.completedFuture(List.of());
         String root = invocation.alias().toLowerCase(Locale.ROOT);
         String[] invocationArgs = invocation.arguments();
         String[] args = invocationArgs.length == 0 ? new String[]{""} : invocationArgs;
+        if (args.length == 1 && List.of("playtime", "alts", "sessions", "punishments").contains(root)) {
+            return playerSuggestions(args[0]);
+        }
+        if (root.equals("adminspectate") && args.length == 1) {
+            List<String> names = server.getAllPlayers().stream().map(Player::getUsername)
+                    .filter(name -> starts(name, args[0])).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+            return CompletableFuture.completedFuture(combineMatches(List.of("off"), names, args[0]));
+        }
+        if (!(invocation.source() instanceof Player player)) return CompletableFuture.completedFuture(List.of());
         if (root.equals("friend") || root.equals("f")) {
             if (args.length <= 1) {
                 String prefix = args[0];
