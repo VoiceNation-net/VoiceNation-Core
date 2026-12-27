@@ -144,19 +144,26 @@ public final class CoreCommand implements SimpleCommand {
             return;
         }
         String name = args.length == 0 ? ((Player) source).getUsername() : args[0];
+        Player online = server.getPlayer(name).orElse(null);
+        if (online != null) {
+            displayPlaytime(source, online.getUsername(), sessions.playtime(online.getUniqueId()));
+            return;
+        }
         friends.findPlayer(name).whenComplete((target, lookupError) -> {
             if (lookupError != null) {
                 error(source, lookupError);
             } else if (target.isEmpty()) {
                 source.sendMessage(Text.message("<red>Player was not found."));
             } else {
-                UUID uuid = target.get().uuid();
-                sessions.playtime(uuid).whenComplete((seconds, error) -> complete(source, error, () ->
-                        source.sendMessage(Text.message("<yellow>" + Text.escape(target.get().username())
-                                + " <gray>has played for <white>"
-                                + formatDuration(seconds) + "</white>."))));
+                displayPlaytime(source, target.get().username(), sessions.storedPlaytime(target.get().uuid()));
             }
         });
+    }
+
+    private void displayPlaytime(CommandSource source, String username, CompletableFuture<Long> playtime) {
+        playtime.whenComplete((seconds, error) -> complete(source, error, () ->
+                source.sendMessage(Text.message("<yellow>" + Text.escape(username)
+                        + " <gray>has played for <white>" + formatDuration(seconds) + "</white>."))));
     }
 
     private void showAlts(CommandSource source, String[] args) {

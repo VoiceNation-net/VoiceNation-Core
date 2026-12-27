@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 public final class SessionTracker {
-    private static final long PLAYTIME_REQUEST_TIMEOUT_SECONDS = 3;
+    private static final long PLAYTIME_REQUEST_TIMEOUT_MILLIS = 1_000;
 
     public record SessionRecord(Instant loginAt, Instant logoutAt, long durationSeconds, String ipAddress) {}
     public record AltRecord(UUID uuid, String username, Instant lastSeen, boolean banned) {}
@@ -167,7 +167,7 @@ public final class SessionTracker {
             fallbackToStoredPlaytime(playerId, pending);
             return pending.result();
         }
-        CompletableFuture.delayedExecutor(PLAYTIME_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        CompletableFuture.delayedExecutor(PLAYTIME_REQUEST_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .execute(() -> fallbackToStoredPlaytime(playerId, pending));
         return pending.result();
     }
