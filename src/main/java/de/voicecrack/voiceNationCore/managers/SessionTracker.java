@@ -5,6 +5,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import de.voicecrack.voiceNationCore.api.BanEvasionAlert;
 import de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI;
 import de.voicecrack.voiceNationCore.database.Database;
+import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import de.voicecrack.voiceNationCore.util.Text;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
@@ -25,20 +26,27 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 
 public final class SessionTracker {
+    private static final long PLAYTIME_REQUEST_TIMEOUT_SECONDS = 3;
+
     public record SessionRecord(Instant loginAt, Instant logoutAt, long durationSeconds, String ipAddress) {}
     public record AltRecord(UUID uuid, String username, Instant lastSeen, boolean banned) {}
 
     private final ProxyServer server;
     private final Database database;
+    private final PluginMessageBridge bridge;
     private final VoiceNationCoreAPI api;
     private final Logger logger;
     private final ConcurrentMap<UUID, ActiveSession> activeSessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, PendingPlaytime> pendingPlaytimes = new ConcurrentHashMap<>();
 
-    public SessionTracker(ProxyServer server, Database database, VoiceNationCoreAPI api, Logger logger) {
+    public SessionTracker(ProxyServer server, Database database, PluginMessageBridge bridge,
+                         VoiceNationCoreAPI api, Logger logger) {
         this.server = server;
         this.database = database;
+        this.bridge = bridge;
         this.api = api;
         this.logger = logger;
     }
@@ -119,15 +127,9 @@ public final class SessionTracker {
                 statement.setLong(3, sessionId);
                 statement.executeUpdate();
             }
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "UPDATE vn_players SET total_playtime_seconds=total_playtime_seconds+? WHERE uuid=?")) {
-                statement.setLong(1, durationSeconds);
-                statement.setString(2, playerId.toString());
-                statement.executeUpdate();
-            }
             return null;
         })).whenComplete((ignored, error) -> {
-            if (error != null) logger.error("Could not close the play session for {}.", playerId, error);
+            if (error != null) logger.error("Could not close the session record for {}.", playerId, error);
         });
     }
 
@@ -150,9 +152,85 @@ public final class SessionTracker {
         });
     }
 
-    public long currentSessionSeconds(UUID playerId) {
-        ActiveSession active = activeSessions.get(playerId);
-        return active == null ? 0 : Math.max(0, (System.currentTimeMillis() - active.loginMillis()) / 1000);
+    public CompletableFuture<Long> playtime(UUID playerId) {
+        Player player = server.getPlayer(playerId).orElse(null);
+        if (player == null) return storedPlaytime(playerId);
+        var current = player.getCurrentServer().orElse(null);
+        if (current == null) return storedPlaytime(playerId);
+
+        String backendName = current.getServer().getServerInfo().getName();
+        PendingPlaytime pending = new PendingPlaytime(backendName, new CompletableFuture<>());
+        PendingPlaytime existing = pendingPlaytimes.putIfAbsent(playerId, pending);
+        if (existing != null) return existing.result();
+
+        if (!bridge.send(current.getServer(), "PLAYTIME_REQUEST", playerId.toString())) {
+            fallbackToStoredPlaytime(playerId, pending);
+            return pending.result();
+        }
+        CompletableFuture.delayedExecutor(PLAYTIME_REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .execute(() -> fallbackToStoredPlaytime(playerId, pending));
+        return pending.result();
+    }
+
+    public void receivePlaytimeResponse(Player carrier, String[] values) {
+        if (values.length != 2 || !values[0].equals(carrier.getUniqueId().toString())) {
+            logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid player UUID or field count.");
+            return;
+        }
+
+        long seconds;
+        try {
+            seconds = Long.parseLong(values[1]);
+        } catch (NumberFormatException exception) {
+            logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid playtime value.");
+            return;
+        }
+        if (seconds < 0) {
+            logger.warn("Ignoring PLAYTIME_RESPONSE with a negative playtime value.");
+            return;
+        }
+
+        UUID playerId = carrier.getUniqueId();
+        PendingPlaytime pending = pendingPlaytimes.get(playerId);
+        if (pending == null) return;
+        String currentBackend = carrier.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (!pending.backendName().equalsIgnoreCase(currentBackend)
+                || !pendingPlaytimes.remove(playerId, pending)) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        database.submit(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO vn_players (uuid, username, is_bedrock, last_seen, total_playtime_seconds) "
+                            + "VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE username=VALUES(username), "
+                            + "is_bedrock=VALUES(is_bedrock), "
+                            + "total_playtime_seconds=VALUES(total_playtime_seconds)")) {
+                statement.setString(1, playerId.toString());
+                statement.setString(2, carrier.getUsername());
+                statement.setBoolean(3, carrier.getUsername().startsWith("."));
+                statement.setLong(4, now);
+                statement.setLong(5, seconds);
+                statement.executeUpdate();
+            }
+            return null;
+        }).whenComplete((ignored, error) -> {
+            if (error != null) logger.error("Could not cache official playtime for {}.", carrier.getUsername(), error);
+            pending.result().complete(seconds);
+        });
+    }
+
+    private void fallbackToStoredPlaytime(UUID playerId, PendingPlaytime pending) {
+        if (!pendingPlaytimes.remove(playerId, pending)) return;
+        storedPlaytime(playerId).whenComplete((seconds, error) -> {
+            if (error != null) {
+                logger.error("Could not load cached playtime for {}.", playerId, error);
+                pending.result().completeExceptionally(error);
+            } else {
+                pending.result().complete(seconds);
+            }
+        });
     }
 
     public CompletableFuture<List<SessionRecord>> sessions(UUID playerId) {
@@ -263,5 +341,6 @@ public final class SessionTracker {
     }
 
     private record ActiveSession(long loginMillis, String ipAddress, CompletableFuture<Long> sessionId) {}
+    private record PendingPlaytime(String backendName, CompletableFuture<Long> result) {}
     private record BannedAlt(UUID uuid, String username) {}
 }

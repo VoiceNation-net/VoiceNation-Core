@@ -207,6 +207,10 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     requestServerStatus(sender, args);
                 }
+                case "PLAYTIME_RESPONSE" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    sessions.receivePlaytimeResponse(sender, args);
+                }
                 case "RUN_COMMAND" -> {
                     runProxyCommand(args);
                 }

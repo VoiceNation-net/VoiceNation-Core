@@ -28,7 +28,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.3.0",
+        version = "1.3.1",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -89,7 +89,7 @@ public class VoiceNationCore {
         api = new de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI(
                 friendManager, partyManager, punishmentManager, reportManager, auditLogs
         );
-        sessionTracker = new SessionTracker(server, database, api, logger);
+        sessionTracker = new SessionTracker(server, database, bridge, api, logger);
 
         server.getChannelRegistrar().register(CHANNEL);
         server.getEventManager().register(this, new CoreListener(

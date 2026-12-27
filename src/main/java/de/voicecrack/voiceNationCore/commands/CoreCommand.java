@@ -151,10 +151,10 @@ public final class CoreCommand implements SimpleCommand {
                 source.sendMessage(Text.message("<red>Player was not found."));
             } else {
                 UUID uuid = target.get().uuid();
-                sessions.storedPlaytime(uuid).whenComplete((stored, error) -> complete(source, error, () ->
+                sessions.playtime(uuid).whenComplete((seconds, error) -> complete(source, error, () ->
                         source.sendMessage(Text.message("<yellow>" + Text.escape(target.get().username())
                                 + " <gray>has played for <white>"
-                                + formatDuration(stored + sessions.currentSessionSeconds(uuid)) + "</white>."))));
+                                + formatDuration(seconds) + "</white>."))));
             }
         });
     }
