@@ -32,7 +32,9 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +42,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 public final class CoreListener {
+    private static final int MAX_PLUGIN_MESSAGE_ARGUMENTS = 32767;
     private final ProxyServer server;
     private final Database database;
     private final PluginConfig config;
@@ -132,7 +135,9 @@ public final class CoreListener {
         try (DataInputStream in = new DataInputStream(event.dataAsInputStream())) {
             String action = in.readUTF();
             int argCount = in.readInt();
-            if (argCount < 0 || argCount > 16) throw new IOException("Invalid VoiceNation payload argument count.");
+            if (argCount < 0 || argCount > MAX_PLUGIN_MESSAGE_ARGUMENTS) {
+                throw new IOException("Invalid VoiceNation payload argument count.");
+            }
             String[] args = new String[argCount];
             for (int i = 0; i < argCount; i++) args[i] = in.readUTF();
             if (in.available() != 0) throw new IOException("Unexpected trailing VoiceNation payload bytes.");
@@ -214,6 +219,10 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     requestServerStatus(connection, args);
                 }
+                case "SERVER_COUNTS_REQUEST" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    requestServerCounts(connection, args);
+                }
                 case "PLAYTIME_RESPONSE" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     sessions.receivePlaytimeResponse(connection, args);
@@ -226,6 +235,44 @@ public final class CoreListener {
         } catch (IOException | RuntimeException exception) {
             logger.warn("Failed to process backend request", exception);
             sender.sendMessage(Text.message("<red>Unable to process the backend request."));
+        }
+    }
+
+    private void requestServerCounts(ServerConnection source, String[] args) {
+        if (args.length != 1) {
+            logger.warn("Ignoring SERVER_COUNTS_REQUEST with an invalid field count.");
+            return;
+        }
+        UUID requestId;
+        try {
+            requestId = UUID.fromString(args[0]);
+        } catch (IllegalArgumentException exception) {
+            logger.warn("Ignoring SERVER_COUNTS_REQUEST with an invalid request ID.");
+            return;
+        }
+
+        Map<String, Integer> counts = new TreeMap<>();
+        for (RegisteredServer registeredServer : server.getAllServers()) {
+            String name = registeredServer.getServerInfo().getName().toLowerCase(Locale.ROOT);
+            counts.put(name, registeredServer.getPlayersConnected().size());
+        }
+        if (3L + counts.size() * 2L > MAX_PLUGIN_MESSAGE_ARGUMENTS) {
+            logger.warn("Could not return all server counts: too many registered servers ({}).", counts.size());
+            return;
+        }
+
+        String[] response = new String[3 + counts.size() * 2];
+        response[0] = requestId.toString();
+        response[1] = Integer.toString(server.getPlayerCount());
+        response[2] = Integer.toString(counts.size());
+        int index = 3;
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            response[index++] = entry.getKey();
+            response[index++] = Integer.toString(entry.getValue());
+        }
+        if (!bridge.send(source.getServer(), "SERVER_COUNTS_RESPONSE", response)) {
+            logger.warn("Could not send SERVER_COUNTS_RESPONSE to backend {}.",
+                    source.getServer().getServerInfo().getName());
         }
     }
 
