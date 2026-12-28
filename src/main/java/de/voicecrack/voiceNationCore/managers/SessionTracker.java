@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -145,7 +146,7 @@ public final class SessionTracker {
     public CompletableFuture<Long> storedPlaytime(UUID playerId) {
         return database.submit(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT total_playtime_seconds FROM vn_players WHERE uuid=?")) {
+                    "SELECT COALESCE(SUM(seconds), 0) FROM vn_server_playtime WHERE uuid=?")) {
                 statement.setString(1, playerId.toString());
                 try (ResultSet result = statement.executeQuery()) {
                     return result.next() ? result.getLong(1) : 0L;
@@ -216,10 +217,19 @@ public final class SessionTracker {
         long now = System.currentTimeMillis();
         database.submit(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO vn_server_playtime (uuid, server_name, seconds) VALUES (?, ?, ?) "
+                            + "ON DUPLICATE KEY UPDATE seconds=GREATEST(seconds, VALUES(seconds))")) {
+                statement.setString(1, playerId.toString());
+                statement.setString(2, pending.backendName().toLowerCase(Locale.ROOT));
+                statement.setLong(3, seconds);
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
                     "INSERT INTO vn_players (uuid, username, is_bedrock, last_seen, total_playtime_seconds) "
                             + "VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE username=VALUES(username), "
                             + "is_bedrock=VALUES(is_bedrock), "
-                            + "total_playtime_seconds=VALUES(total_playtime_seconds)")) {
+                            + "total_playtime_seconds=(SELECT COALESCE(SUM(seconds), 0) "
+                            + "FROM vn_server_playtime WHERE uuid=VALUES(uuid))")) {
                 statement.setString(1, playerId.toString());
                 statement.setString(2, pending.username());
                 statement.setBoolean(3, pending.username().startsWith("."));
@@ -227,10 +237,28 @@ public final class SessionTracker {
                 statement.setLong(5, seconds);
                 statement.executeUpdate();
             }
-            return null;
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE vn_players SET total_playtime_seconds=(SELECT COALESCE(SUM(seconds), 0) "
+                            + "FROM vn_server_playtime WHERE uuid=?) WHERE uuid=?")) {
+                statement.setString(1, playerId.toString());
+                statement.setString(2, playerId.toString());
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT COALESCE(SUM(seconds), 0) FROM vn_server_playtime WHERE uuid=?")) {
+                statement.setString(1, playerId.toString());
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next()) throw new IllegalStateException("Playtime sum query returned no result.");
+                    return result.getLong(1);
+                }
+            }
         }).whenComplete((ignored, error) -> {
-            if (error != null) logger.error("Could not cache official playtime for {}.", pending.username(), error);
-            pending.result().complete(seconds);
+            if (error != null) {
+                logger.error("Could not cache official playtime for {}.", pending.username(), error);
+                pending.result().completeExceptionally(error);
+            } else {
+                pending.result().complete(ignored);
+            }
         });
     }
 

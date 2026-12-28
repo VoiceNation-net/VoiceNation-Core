@@ -31,6 +31,10 @@ public final class Database implements AutoCloseable {
         CompletableFuture<Void> schema = execute(connection -> {
             try (Statement statement = connection.createStatement()) {
                 for (String sql : SCHEMA) statement.execute(sql);
+                statement.executeUpdate("INSERT IGNORE INTO vn_server_playtime (uuid, server_name, seconds) "
+                        + "SELECT p.uuid, 'lobby', p.total_playtime_seconds FROM vn_players p "
+                        + "WHERE p.total_playtime_seconds > 0 AND NOT EXISTS "
+                        + "(SELECT 1 FROM vn_server_playtime s WHERE s.uuid=p.uuid)");
             }
             return null;
         });
@@ -83,6 +87,7 @@ public final class Database implements AutoCloseable {
     private static final String[] SCHEMA = {
             "CREATE TABLE IF NOT EXISTS vn_players (uuid VARCHAR(36) PRIMARY KEY, username VARCHAR(32) NOT NULL, is_bedrock BOOLEAN NOT NULL DEFAULT FALSE, last_seen BIGINT NOT NULL)",
             "ALTER TABLE vn_players ADD COLUMN IF NOT EXISTS total_playtime_seconds BIGINT NOT NULL DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS vn_server_playtime (uuid VARCHAR(36) NOT NULL, server_name VARCHAR(32) NOT NULL, seconds BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (uuid, server_name))",
             "CREATE TABLE IF NOT EXISTS vn_sessions (id BIGINT AUTO_INCREMENT PRIMARY KEY, uuid VARCHAR(36) NOT NULL, username VARCHAR(32) NOT NULL, ip_address VARCHAR(45) NOT NULL, login_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, logout_at TIMESTAMP NULL, duration_seconds BIGINT NOT NULL DEFAULT 0, INDEX idx_vn_sessions_uuid (uuid), INDEX idx_vn_sessions_ip_address (ip_address))",
             "CREATE TABLE IF NOT EXISTS vn_friends (id INT AUTO_INCREMENT PRIMARY KEY, player_uuid VARCHAR(36) NOT NULL, friend_uuid VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL, UNIQUE KEY unique_pair (player_uuid, friend_uuid))",
             "CREATE TABLE IF NOT EXISTS vn_friend_requests (id INT AUTO_INCREMENT PRIMARY KEY, sender_uuid VARCHAR(36) NOT NULL, target_uuid VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL)",
