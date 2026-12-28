@@ -468,7 +468,7 @@ public final class CoreCommand implements SimpleCommand {
                 .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
         if (current.equalsIgnoreCase(config.lobbyServer())) {
             boolean sent = player.getCurrentServer().map(connection ->
-                    bridge.send(connection.getServer(), "TELEPORT_SPAWN",
+                    bridge.send(connection, "TELEPORT_SPAWN",
                             player.getUniqueId().toString(), player.getUsername())).orElse(false);
             if (!sent) {
                 player.sendMessage(Text.message("<red>Could not teleport you to the lobby spawn."));

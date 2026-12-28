@@ -14,6 +14,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.velocitypowered.api.proxy.server.ServerPing;
 import de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -34,6 +35,8 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 public final class CoreListener {
@@ -48,6 +51,7 @@ public final class CoreListener {
     private final ChatBufferManager chatBuffer;
     private final SessionTracker sessions;
     private final Logger logger;
+    private final ConcurrentMap<UUID, PendingServerStatus> pendingServerStatuses = new ConcurrentHashMap<>();
 
     public CoreListener(ProxyServer server, Database database, PluginConfig config, PluginMessageBridge bridge,
                         FriendManager friends, PartyManager parties, PunishmentManager punishments,
@@ -103,8 +107,11 @@ public final class CoreListener {
 
     @Subscribe
     public void onServerPostConnect(ServerPostConnectEvent event) {
-        event.getPlayer().getCurrentServer().ifPresent(connection ->
-                parties.onServerChanged(event.getPlayer(), event.getPreviousServer(), connection.getServer()));
+        event.getPlayer().getCurrentServer().ifPresent(connection -> {
+            bridge.send(connection, "PLAYER_SERVER", event.getPlayer().getUniqueId().toString(),
+                    connection.getServer().getServerInfo().getName());
+            parties.onServerChanged(event.getPlayer(), event.getPreviousServer(), connection.getServer());
+        });
     }
 
     @Subscribe
@@ -205,11 +212,11 @@ public final class CoreListener {
                 }
                 case "SERVER_STATUS_REQUEST" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
-                    requestServerStatus(sender, args);
+                    requestServerStatus(connection, args);
                 }
                 case "PLAYTIME_RESPONSE" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
-                    sessions.receivePlaytimeResponse(sender, args);
+                    sessions.receivePlaytimeResponse(connection, args);
                 }
                 case "RUN_COMMAND" -> {
                     runProxyCommand(args);
@@ -222,51 +229,70 @@ public final class CoreListener {
         }
     }
 
-    private void requestServerStatus(Player sender, String[] args) {
+    private void requestServerStatus(ServerConnection source, String[] args) {
         if (args.length != 3 || args[0].isBlank() || args[1].isBlank() || args[2].isBlank()) {
-            invalidPayload(sender, "SERVER_STATUS_REQUEST");
+            logger.warn("Ignoring SERVER_STATUS_REQUEST with an invalid field count or empty fields.");
             return;
         }
+        UUID requestId;
         UUID viewerId;
         try {
-            viewerId = UUID.fromString(args[0]);
+            requestId = UUID.fromString(args[0]);
+            viewerId = UUID.fromString(args[1]);
         } catch (IllegalArgumentException exception) {
-            invalidPayload(sender, "SERVER_STATUS_REQUEST");
+            logger.warn("Ignoring SERVER_STATUS_REQUEST with an invalid request or player UUID.");
             return;
         }
-        if (!viewerId.equals(sender.getUniqueId()) || !args[1].equals(sender.getUsername())) {
-            logger.warn("Ignoring a server status request with an invalid viewer header.");
-            return;
-        }
-        String currentServer = sender.getCurrentServer()
+        String sourceServer = source.getServer().getServerInfo().getName();
+        Player requester = server.getPlayer(viewerId).orElse(null);
+        String requesterServer = requester == null ? "" : requester.getCurrentServer()
                 .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
-        if (currentServer.equalsIgnoreCase(args[2])) {
-            sendServerStatus(viewerId, args[1], args[2], true, true);
+        if (requester == null || !requesterServer.equalsIgnoreCase(sourceServer)) {
+            logger.warn("Ignoring SERVER_STATUS_REQUEST from a player not connected to its source backend.");
+            return;
+        }
+        PendingServerStatus pending = new PendingServerStatus(viewerId, source.getServer(), sourceServer, args[2]);
+        if (pendingServerStatuses.putIfAbsent(requestId, pending) != null) {
+            logger.warn("Ignoring duplicate SERVER_STATUS_REQUEST ID {}.", requestId);
+            return;
+        }
+        if (sourceServer.equalsIgnoreCase(args[2])) {
+            completeServerStatus(requestId, true, source.getServer().getPlayersConnected().size());
             return;
         }
         RegisteredServer target = server.getServer(args[2]).orElse(null);
         if (target == null) {
-            sendServerStatus(viewerId, args[1], args[2], false, false);
+            completeServerStatus(requestId, false, 0);
             return;
         }
         try {
-            target.ping().orTimeout(800, TimeUnit.MILLISECONDS)
-                    .handle((ignored, error) -> error == null)
-                    .thenAccept(available -> sendServerStatus(viewerId, args[1], args[2], available, false));
+            target.ping().orTimeout(800, TimeUnit.MILLISECONDS).whenComplete((ping, error) -> {
+                boolean online = error == null && ping != null;
+                int playerCount = online
+                        ? ping.getPlayers().map(ServerPing.Players::getOnline).orElse(0)
+                        : 0;
+                completeServerStatus(requestId, online, Math.max(0, playerCount));
+            });
         } catch (RuntimeException exception) {
             logger.debug("Could not check availability of backend {}.", args[2], exception);
-            sendServerStatus(viewerId, args[1], args[2], false, false);
+            completeServerStatus(requestId, false, 0);
         }
     }
 
-    private void sendServerStatus(UUID viewerId, String viewerName, String targetName, boolean available,
-                                  boolean alreadyConnected) {
-        server.getPlayer(viewerId).filter(player -> player.getUsername().equals(viewerName))
-                .flatMap(Player::getCurrentServer)
-                .ifPresent(connection -> bridge.send(connection.getServer(), "SERVER_STATUS_RESPONSE",
-                        viewerId.toString(), viewerName, targetName, Boolean.toString(available),
-                        Boolean.toString(alreadyConnected)));
+    private void completeServerStatus(UUID requestId, boolean online, int playerCount) {
+        PendingServerStatus pending = pendingServerStatuses.remove(requestId);
+        if (pending == null) return;
+        Player requester = server.getPlayer(pending.requesterUuid()).orElse(null);
+        String currentServer = requester == null ? "" : requester.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (requester == null || !currentServer.equalsIgnoreCase(pending.requesterServer())) return;
+        bridge.send(pending.replyServer(), "SERVER_STATUS_RESPONSE", requestId.toString(),
+                pending.requesterUuid().toString(), pending.targetServer(), Boolean.toString(online),
+                Integer.toString(playerCount));
     }
+
+    private record PendingServerStatus(UUID requesterUuid, RegisteredServer replyServer, String requesterServer,
+                                       String targetServer) {}
 
     private void runProxyCommand(String[] args) {
         if (args.length != 3 || args[0].isBlank() || args[1].isBlank() || args[2].isBlank()) {

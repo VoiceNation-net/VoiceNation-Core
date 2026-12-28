@@ -1,6 +1,7 @@
 package de.voicecrack.voiceNationCore.messaging;
 
 import com.velocitypowered.api.proxy.messages.ChannelIdentifier;
+import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 
 import java.io.ByteArrayOutputStream;
@@ -15,6 +16,14 @@ public final class PluginMessageBridge {
     }
 
     public boolean send(RegisteredServer target, String action, String... values) {
+        return target.sendPluginMessage(channel, encode(action, values));
+    }
+
+    public boolean send(ServerConnection target, String action, String... values) {
+        return target.sendPluginMessage(channel, encode(action, values));
+    }
+
+    private byte[] encode(String action, String... values) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream output = new DataOutputStream(bytes)) {
@@ -22,7 +31,7 @@ public final class PluginMessageBridge {
                 output.writeInt(values.length);
                 for (String value : values) output.writeUTF(value == null ? "" : value);
             }
-            return target.sendPluginMessage(channel, bytes.toByteArray());
+            return bytes.toByteArray();
         } catch (IOException exception) {
             throw new IllegalStateException("Unable to encode a VoiceNation plugin message.", exception);
         }

@@ -2,6 +2,7 @@ package de.voicecrack.voiceNationCore.managers;
 
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.ServerConnection;
 import de.voicecrack.voiceNationCore.api.BanEvasionAlert;
 import de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -41,6 +42,7 @@ public final class SessionTracker {
     private final Logger logger;
     private final ConcurrentMap<UUID, ActiveSession> activeSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, PendingPlaytime> pendingPlaytimes = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, PendingPlaytime> pendingPlaytimeRequests = new ConcurrentHashMap<>();
 
     public SessionTracker(ProxyServer server, Database database, PluginMessageBridge bridge,
                          VoiceNationCoreAPI api, Logger logger) {
@@ -159,11 +161,14 @@ public final class SessionTracker {
         if (current == null) return storedPlaytime(playerId);
 
         String backendName = current.getServer().getServerInfo().getName();
-        PendingPlaytime pending = new PendingPlaytime(backendName, new CompletableFuture<>());
+        UUID requestId = UUID.randomUUID();
+        PendingPlaytime pending = new PendingPlaytime(requestId, playerId, player.getUsername(), backendName,
+                new CompletableFuture<>());
         PendingPlaytime existing = pendingPlaytimes.putIfAbsent(playerId, pending);
         if (existing != null) return existing.result();
+        pendingPlaytimeRequests.put(requestId, pending);
 
-        if (!bridge.send(current.getServer(), "PLAYTIME_REQUEST", playerId.toString())) {
+        if (!bridge.send(current.getServer(), "PLAYTIME_REQUEST", requestId.toString(), playerId.toString())) {
             fallbackToStoredPlaytime(playerId, pending);
             return pending.result();
         }
@@ -172,15 +177,24 @@ public final class SessionTracker {
         return pending.result();
     }
 
-    public void receivePlaytimeResponse(Player carrier, String[] values) {
-        if (values.length != 2 || !values[0].equals(carrier.getUniqueId().toString())) {
-            logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid player UUID or field count.");
+    public void receivePlaytimeResponse(ServerConnection source, String[] values) {
+        if (values.length != 3) {
+            logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid field count.");
             return;
         }
 
+        UUID requestId;
+        UUID playerId;
+        try {
+            requestId = UUID.fromString(values[0]);
+            playerId = UUID.fromString(values[1]);
+        } catch (IllegalArgumentException exception) {
+            logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid request or player UUID.");
+            return;
+        }
         long seconds;
         try {
-            seconds = Long.parseLong(values[1]);
+            seconds = Long.parseLong(values[2]);
         } catch (NumberFormatException exception) {
             logger.warn("Ignoring PLAYTIME_RESPONSE with an invalid playtime value.");
             return;
@@ -190,12 +204,11 @@ public final class SessionTracker {
             return;
         }
 
-        UUID playerId = carrier.getUniqueId();
-        PendingPlaytime pending = pendingPlaytimes.get(playerId);
-        if (pending == null) return;
-        String currentBackend = carrier.getCurrentServer()
-                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
-        if (!pending.backendName().equalsIgnoreCase(currentBackend)
+        PendingPlaytime pending = pendingPlaytimeRequests.get(requestId);
+        String sourceBackend = source.getServer().getServerInfo().getName();
+        if (pending == null || !pending.playerId().equals(playerId)
+                || !pending.backendName().equalsIgnoreCase(sourceBackend)
+                || !pendingPlaytimeRequests.remove(requestId, pending)
                 || !pendingPlaytimes.remove(playerId, pending)) {
             return;
         }
@@ -208,21 +221,22 @@ public final class SessionTracker {
                             + "is_bedrock=VALUES(is_bedrock), "
                             + "total_playtime_seconds=VALUES(total_playtime_seconds)")) {
                 statement.setString(1, playerId.toString());
-                statement.setString(2, carrier.getUsername());
-                statement.setBoolean(3, carrier.getUsername().startsWith("."));
+                statement.setString(2, pending.username());
+                statement.setBoolean(3, pending.username().startsWith("."));
                 statement.setLong(4, now);
                 statement.setLong(5, seconds);
                 statement.executeUpdate();
             }
             return null;
         }).whenComplete((ignored, error) -> {
-            if (error != null) logger.error("Could not cache official playtime for {}.", carrier.getUsername(), error);
+            if (error != null) logger.error("Could not cache official playtime for {}.", pending.username(), error);
             pending.result().complete(seconds);
         });
     }
 
     private void fallbackToStoredPlaytime(UUID playerId, PendingPlaytime pending) {
         if (!pendingPlaytimes.remove(playerId, pending)) return;
+        pendingPlaytimeRequests.remove(pending.requestId(), pending);
         storedPlaytime(playerId).whenComplete((seconds, error) -> {
             if (error != null) {
                 logger.error("Could not load cached playtime for {}.", playerId, error);
@@ -341,6 +355,7 @@ public final class SessionTracker {
     }
 
     private record ActiveSession(long loginMillis, String ipAddress, CompletableFuture<Long> sessionId) {}
-    private record PendingPlaytime(String backendName, CompletableFuture<Long> result) {}
+    private record PendingPlaytime(UUID requestId, UUID playerId, String username, String backendName,
+                                   CompletableFuture<Long> result) {}
     private record BannedAlt(UUID uuid, String username) {}
 }
