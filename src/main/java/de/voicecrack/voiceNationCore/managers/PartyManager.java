@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Comparator;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class PartyManager {
@@ -27,14 +29,26 @@ public final class PartyManager {
         private Party(UUID leader) { this.leader = leader; members.add(leader); }
         public UUID leader() { return leader; }
         public Set<UUID> members() { return Set.copyOf(members); }
+        public Set<UUID> membersAndInvites() {
+            Set<UUID> participants = ConcurrentHashMap.newKeySet();
+            participants.addAll(members);
+            participants.addAll(invites);
+            return Set.copyOf(participants);
+        }
         public boolean privateMode() { return privateMode; }
     }
+
+    private record ManhuntStatus(int queuedPlayers, int maxPlayers, long updatedAtMillis) {}
+    private record ManhuntHealth(boolean online, int playerCount, int maxPlayers, long updatedAtMillis) {}
 
     private final ProxyServer server;
     private final PluginMessageBridge bridge;
     private final PluginConfig config;
     private final Map<UUID, Party> parties = new ConcurrentHashMap<>();
     private final Set<String> privateServers = ConcurrentHashMap.newKeySet();
+    private final Map<String, UUID> privatePartyByServer = new ConcurrentHashMap<>();
+    private final Map<String, ManhuntStatus> manhuntStatuses = new ConcurrentHashMap<>();
+    private final Map<String, ManhuntHealth> manhuntHealth = new ConcurrentHashMap<>();
 
     public PartyManager(ProxyServer server, PluginMessageBridge bridge, PluginConfig config) {
         this.server = server;
@@ -43,6 +57,11 @@ public final class PartyManager {
     }
 
     public Optional<Party> party(UUID member) { return Optional.ofNullable(parties.get(member)); }
+    public Optional<Party> partyForParticipant(UUID playerId) {
+        Party activeParty = parties.get(playerId);
+        if (activeParty != null) return Optional.of(activeParty);
+        return parties.values().stream().filter(party -> party.invites.contains(playerId)).findFirst();
+    }
     public int maxPartySize() { return MAX_PARTY_SIZE; }
 
     public synchronized Party getOrCreate(UUID leader) {
@@ -59,7 +78,9 @@ public final class PartyManager {
     public synchronized void invite(UUID inviter, UUID target) {
         Party party = getOrCreate(inviter);
         if (!party.leader.equals(inviter)) throw new IllegalStateException("Only the party leader can invite players.");
-        if (parties.containsKey(target)) throw new IllegalStateException("That player is already in a party.");
+        if (partyForParticipant(target).isPresent()) {
+            throw new IllegalStateException("That player is already in a party or has another pending invite.");
+        }
         if (party.members.size() + party.invites.size() >= MAX_PARTY_SIZE) {
             throw new IllegalStateException("Your party is full.");
         }
@@ -160,7 +181,77 @@ public final class PartyManager {
     }
 
     public boolean isPrivateServer(String serverName) {
-        return privateServers.contains(serverName);
+        return privateServers.contains(normalizeServerName(serverName));
+    }
+
+    public boolean isManhuntServerName(String serverName) {
+        return isManhuntServer(serverName);
+    }
+
+    public synchronized void updateManhuntStatus(String serverName, int queuedPlayers, int maxPlayers) {
+        if (!isManhuntServer(serverName) || queuedPlayers < 0 || maxPlayers < 1) return;
+        String normalizedServerName = normalizeServerName(serverName);
+        long now = System.currentTimeMillis();
+        manhuntStatuses.put(normalizedServerName, new ManhuntStatus(queuedPlayers, maxPlayers, now));
+        manhuntHealth.put(normalizedServerName, new ManhuntHealth(true, queuedPlayers, maxPlayers, now));
+    }
+
+    public void refreshManhuntServerHealth() {
+        for (RegisteredServer registeredServer : server.getAllServers()) {
+            String serverName = registeredServer.getServerInfo().getName();
+            if (!isManhuntServer(serverName)) continue;
+            String normalizedServerName = normalizeServerName(serverName);
+            registeredServer.ping().orTimeout(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .whenComplete((ping, error) -> {
+                        boolean online = error == null && ping != null;
+                        int onlinePlayers = online
+                                ? ping.getPlayers().map(com.velocitypowered.api.proxy.server.ServerPing.Players::getOnline)
+                                        .orElse(0)
+                                : 0;
+                        int maxPlayers = online
+                                ? ping.getPlayers().map(com.velocitypowered.api.proxy.server.ServerPing.Players::getMax)
+                                        .orElse(16)
+                                : 16;
+                        manhuntHealth.put(normalizedServerName, new ManhuntHealth(online, onlinePlayers,
+                                Math.max(1, maxPlayers), System.currentTimeMillis()));
+                    });
+        }
+    }
+
+    public synchronized Optional<RegisteredServer> resolveManhuntDestination(Player player,
+                                                                               RegisteredServer requested) {
+        Party party = partyForParticipant(player.getUniqueId()).orElse(null);
+        String currentServer = currentServerName(player.getUniqueId());
+        if (requested != null && isManhuntServer(requested.getServerInfo().getName())
+                && hasCapacity(requested, party, player)) {
+            return Optional.of(requested);
+        }
+
+        String reservedServer = party == null ? null : party.privateServer;
+        if (reservedServer != null && !reservedServer.equalsIgnoreCase(currentServer)) {
+            RegisteredServer reserved = server.getServer(reservedServer).orElse(null);
+            if (reserved != null && hasCapacity(reserved, party, player)) {
+                return Optional.of(reserved);
+            }
+        }
+
+        return server.getAllServers().stream()
+                .filter(candidate -> isManhuntServer(candidate.getServerInfo().getName()))
+                .filter(candidate -> currentServer == null
+                        || !candidate.getServerInfo().getName().equalsIgnoreCase(currentServer))
+                .filter(candidate -> hasCapacity(candidate, party, player))
+                .min(Comparator.comparingDouble(this::loadRatio)
+                        .thenComparing(candidate -> normalizeServerName(candidate.getServerInfo().getName())));
+    }
+
+    public void connectToManhunt(Player player) {
+        Optional<RegisteredServer> destination = resolveManhuntDestination(player, null);
+        if (destination.isEmpty()) {
+            player.sendMessage(Text.message("<red>All Manhunt servers are currently full, offline, or reserved.</red>"));
+            connectToLobby(player);
+            return;
+        }
+        connect(player, destination.get());
     }
 
     public synchronized void onServerChanged(Player player, RegisteredServer previous, RegisteredServer destination) {
@@ -202,7 +293,9 @@ public final class PartyManager {
         RegisteredServer destination = server.getServer(serverName).orElse(null);
         if (destination == null) return;
         party.privateServer = serverName;
-        privateServers.add(serverName);
+        String normalizedServerName = normalizeServerName(serverName);
+        privateServers.add(normalizedServerName);
+        privatePartyByServer.put(normalizedServerName, party.id);
         bridge.send(destination, "PARTY_RESERVE_PRIVATE",
                 "true", party.id.toString(), party.leader.toString());
     }
@@ -212,7 +305,9 @@ public final class PartyManager {
         if (reservedServer == null) return;
         server.getServer(reservedServer).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE",
                 "false", party.id.toString(), party.leader.toString()));
-        privateServers.remove(reservedServer);
+        String normalizedServerName = normalizeServerName(reservedServer);
+        privateServers.remove(normalizedServerName);
+        privatePartyByServer.remove(normalizedServerName, party.id);
         party.privateServer = null;
     }
 
@@ -222,7 +317,78 @@ public final class PartyManager {
     }
 
     private boolean isManhuntServer(String serverName) {
-        return serverName.regionMatches(true, 0, "manhunt-", 0, "manhunt-".length());
+        return serverName != null && (serverName.equalsIgnoreCase("manhunt")
+                || serverName.regionMatches(true, 0, "manhunt-", 0, "manhunt-".length()));
+    }
+
+    private boolean hasCapacity(RegisteredServer destination, Party party, Player player) {
+        String serverName = normalizeServerName(destination.getServerInfo().getName());
+        UUID reservedPartyId = privatePartyByServer.get(serverName);
+        if (reservedPartyId != null) {
+            Party reservation = findParty(reservedPartyId);
+            boolean partyParticipant = reservation != null
+                    && (reservation.members.contains(player.getUniqueId())
+                    || reservation.invites.contains(player.getUniqueId()));
+            if (!partyParticipant && !player.hasPermission("voicenation.manhunt.admin")) return false;
+        }
+
+        ManhuntStatus status = manhuntStatuses.get(serverName);
+        ManhuntHealth health = manhuntHealth.get(serverName);
+        long now = System.currentTimeMillis();
+        if (health != null && (!health.online() || now - health.updatedAtMillis() > 90_000L)) return false;
+        boolean freshStatus = status != null && now - status.updatedAtMillis() <= 120_000L;
+        int maxPlayers = freshStatus ? status.maxPlayers() : health == null ? 16 : health.maxPlayers();
+        int queuedPlayers = freshStatus ? status.queuedPlayers() : health == null ? 0 : health.playerCount();
+        queuedPlayers = Math.max(queuedPlayers, destination.getPlayersConnected().size());
+
+        int requiredSlots = 1;
+        if (party != null && party.leader.equals(player.getUniqueId())) {
+            requiredSlots = (int) party.members.stream()
+                    .filter(memberId -> server.getPlayer(memberId).isPresent())
+                    .filter(memberId -> server.getPlayer(memberId).flatMap(Player::getCurrentServer)
+                            .map(connection -> !connection.getServer().getServerInfo().getName()
+                                    .equalsIgnoreCase(serverName)).orElse(true))
+                    .count();
+            if (requiredSlots == 0) requiredSlots = 1;
+        }
+        return queuedPlayers + requiredSlots <= maxPlayers;
+    }
+
+    private double loadRatio(RegisteredServer destination) {
+        String serverName = normalizeServerName(destination.getServerInfo().getName());
+        ManhuntStatus status = manhuntStatuses.get(serverName);
+        ManhuntHealth health = manhuntHealth.get(serverName);
+        boolean freshStatus = status != null && System.currentTimeMillis() - status.updatedAtMillis() <= 120_000L;
+        int maxPlayers = freshStatus ? status.maxPlayers() : health == null ? 16 : health.maxPlayers();
+        int playerCount = Math.max(freshStatus ? status.queuedPlayers() : health == null ? 0 : health.playerCount(),
+                destination.getPlayersConnected().size());
+        return playerCount / (double) Math.max(1, maxPlayers);
+    }
+
+    private Party findParty(UUID partyId) {
+        return parties.values().stream().filter(party -> party.id.equals(partyId)).findFirst().orElse(null);
+    }
+
+    private void connect(Player player, RegisteredServer destination) {
+        if (player.getCurrentServer().map(connection -> connection.getServer().equals(destination)).orElse(false)) {
+            return;
+        }
+        player.createConnectionRequest(destination).connect().whenComplete((result, error) -> {
+            if (error != null || result == null || (!result.isSuccessful()
+                    && result.getStatus()
+                    != com.velocitypowered.api.proxy.ConnectionRequestBuilder.Status.SERVER_DISCONNECTED)) {
+                player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance.</red>"));
+            }
+        });
+    }
+
+    private void connectToLobby(Player player) {
+        server.getServer(config.lobbyServer()).ifPresentOrElse(lobby -> connect(player, lobby),
+                () -> player.sendMessage(Text.message("<red>The network lobby is currently unavailable.</red>")));
+    }
+
+    private String normalizeServerName(String serverName) {
+        return serverName == null ? "" : serverName.toLowerCase(Locale.ROOT);
     }
 
     private void broadcast(Party party, String message) {

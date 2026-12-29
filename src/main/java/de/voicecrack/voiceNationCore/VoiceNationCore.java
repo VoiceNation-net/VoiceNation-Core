@@ -8,6 +8,7 @@ import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.Dependency;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import de.voicecrack.voiceNationCore.commands.CoreCommand;
 import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
@@ -28,7 +29,7 @@ import java.nio.file.Path;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.3.4",
+        version = "1.5.12",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -53,6 +54,7 @@ public class VoiceNationCore {
     private TabPlaceholderHook tabPlaceholderHook;
     private PluginMessageBridge bridge;
     private SessionTracker sessionTracker;
+    private ScheduledTask manhuntHealthTask;
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
     @Inject
@@ -82,6 +84,9 @@ public class VoiceNationCore {
         bridge = new PluginMessageBridge(CHANNEL);
         friendManager = new FriendManager(server, database);
         partyManager = new PartyManager(server, bridge, config);
+        partyManager.refreshManhuntServerHealth();
+        manhuntHealthTask = server.getScheduler().buildTask(this, partyManager::refreshManhuntServerHealth)
+                .repeat(30, java.util.concurrent.TimeUnit.SECONDS).schedule();
         initializeTabPlaceholderHook();
         AuditLogDispatcher auditLogs = new AuditLogDispatcher(logger);
         punishmentManager = new PunishmentManager(server, database, config, logger, auditLogs);
@@ -103,6 +108,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("hub", command);
         server.getCommandManager().register("lobby", command, "l");
         server.getCommandManager().register("leave", command);
+        server.getCommandManager().register("manhunt", command);
         server.getCommandManager().register("punish", command);
         server.getCommandManager().register("checkpunish", command);
         server.getCommandManager().register("unpunish", command);
@@ -125,6 +131,10 @@ public class VoiceNationCore {
 
     @Subscribe
     public void onShutdown(com.velocitypowered.api.event.proxy.ProxyShutdownEvent event) {
+        if (manhuntHealthTask != null) {
+            manhuntHealthTask.cancel();
+            manhuntHealthTask = null;
+        }
         if (tabPlaceholderHook != null) {
             server.getEventManager().unregisterListener(this, tabPlaceholderHook);
             tabPlaceholderHook.close();

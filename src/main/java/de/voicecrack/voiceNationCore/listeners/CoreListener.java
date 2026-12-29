@@ -9,6 +9,7 @@ import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.ServerConnection;
@@ -117,6 +118,27 @@ public final class CoreListener {
         });
     }
 
+    @Subscribe(order = PostOrder.LAST)
+    public void onServerPreConnect(ServerPreConnectEvent event) {
+        RegisteredServer requested = event.getOriginalServer();
+        if (!parties.isManhuntServerName(requested.getServerInfo().getName())) return;
+
+        Optional<RegisteredServer> destination =
+                parties.resolveManhuntDestination(event.getPlayer(), requested);
+        if (destination.isPresent()) {
+            if (!destination.get().equals(requested)) {
+                event.setResult(ServerPreConnectEvent.ServerResult.allowed(destination.get()));
+            }
+            return;
+        }
+
+        event.getPlayer().sendMessage(Text.message(
+                "<red>All Manhunt servers are currently full, offline, or reserved. Returning to the lobby.</red>"));
+        RegisteredServer lobby = server.getServer(config.lobbyServer()).orElse(null);
+        event.setResult(lobby == null ? ServerPreConnectEvent.ServerResult.denied()
+                : ServerPreConnectEvent.ServerResult.allowed(lobby));
+    }
+
     @Subscribe
     public void onKickedFromServer(KickedFromServerEvent event) {
         if (!event.kickedDuringServerConnect() || event.getPlayer().getCurrentServer().isEmpty()) {
@@ -194,13 +216,13 @@ public final class CoreListener {
                     if (args.length == 1) {
                         try {
                             UUID playerId = UUID.fromString(args[0]);
-                            parties.party(playerId).ifPresentOrElse(party -> {
+                            parties.partyForParticipant(playerId).ifPresentOrElse(party -> {
                                 Player player = server.getPlayer(playerId).orElse(null);
                                 if (player != null) player.getCurrentServer().ifPresent(playerConnection ->
                                         bridge.send(playerConnection.getServer(), "PARTY_DATA_RESPONSE",
                                                 player.getUniqueId().toString(), player.getUsername(),
                                                 party.leader().toString(), Boolean.toString(party.privateMode()),
-                                                party.members().stream().map(UUID::toString)
+                                                party.membersAndInvites().stream().map(UUID::toString)
                                                         .collect(java.util.stream.Collectors.joining(","))));
                             }, () -> server.getPlayer(playerId).ifPresent(player ->
                                     player.getCurrentServer().ifPresent(playerConnection ->
@@ -223,6 +245,22 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     requestServerCounts(connection, args);
                 }
+                case "MANHUNT_STATUS" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    updateManhuntStatus(connection, args);
+                }
+                case "MANHUNT_ROUTE_REQUEST" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    String sourceServer = connection.getServer().getServerInfo().getName();
+                    String playerServer = sender.getCurrentServer()
+                            .map(current -> current.getServer().getServerInfo().getName()).orElse("");
+                    if (args.length != 0 || !parties.isManhuntServerName(sourceServer)
+                            || !sourceServer.equalsIgnoreCase(playerServer)) {
+                        invalidPayload(sender, "MANHUNT_ROUTE_REQUEST");
+                    } else {
+                        parties.connectToManhunt(sender);
+                    }
+                }
                 case "PLAYTIME_RESPONSE" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     sessions.receivePlaytimeResponse(connection, args);
@@ -235,6 +273,29 @@ public final class CoreListener {
         } catch (IOException | RuntimeException exception) {
             logger.warn("Failed to process backend request", exception);
             sender.sendMessage(Text.message("<red>Unable to process the backend request."));
+        }
+    }
+
+    private void updateManhuntStatus(ServerConnection source, String[] args) {
+        if (args.length != 2) {
+            logger.warn("Ignoring MANHUNT_STATUS with an invalid field count.");
+            return;
+        }
+        String serverName = source.getServer().getServerInfo().getName();
+        if (!parties.isManhuntServerName(serverName)) {
+            logger.warn("Ignoring MANHUNT_STATUS from non-Manhunt server {}.", serverName);
+            return;
+        }
+        try {
+            int queuedPlayers = Integer.parseInt(args[0]);
+            int maxPlayers = Integer.parseInt(args[1]);
+            if (queuedPlayers < 0 || maxPlayers < 1) {
+                logger.warn("Ignoring MANHUNT_STATUS with invalid player counts from {}.", serverName);
+                return;
+            }
+            parties.updateManhuntStatus(serverName, queuedPlayers, maxPlayers);
+        } catch (NumberFormatException exception) {
+            logger.warn("Ignoring MANHUNT_STATUS with invalid player counts from {}.", serverName);
         }
     }
 

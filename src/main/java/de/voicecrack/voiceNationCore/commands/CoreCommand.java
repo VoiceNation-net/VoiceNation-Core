@@ -109,6 +109,7 @@ public final class CoreCommand implements SimpleCommand {
                     case "friend", "f" -> friend(player, args);
                     case "party", "p" -> party(player, args, root.equals("p"));
                     case "hub", "lobby", "l" -> connectLobby(player);
+                    case "manhunt" -> parties.connectToManhunt(player);
                     case "leave" -> leave(player);
                     case "punish" -> punish(source, args);
                     case "checkpunish" -> checkPunish(source, args);

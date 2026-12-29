@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "de.voicecrack"
-version = "1.3.6"
+version = "1.5.12"
 
 repositories {
     mavenCentral()
