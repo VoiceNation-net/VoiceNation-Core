@@ -18,6 +18,7 @@ public final class PartyManager {
     public static final int MAX_PARTY_SIZE = 4;
 
     public static final class Party {
+        private final UUID id = UUID.randomUUID();
         private UUID leader;
         private final Set<UUID> members = ConcurrentHashMap.newKeySet();
         private final Set<UUID> invites = ConcurrentHashMap.newKeySet();
@@ -122,7 +123,6 @@ public final class PartyManager {
 
     public synchronized void togglePrivate(Player leader) {
         Party party = requireLeader(leader.getUniqueId());
-        if (!leader.hasPermission("voicenation.party.private")) throw new IllegalStateException("You do not have permission to use private parties.");
         party.privateMode = !party.privateMode;
         setPrivateServer(party, party.privateMode);
         broadcast(party, party.privateMode ? "<green>Private mode enabled." : "<gray>Private mode disabled.");
@@ -158,12 +158,14 @@ public final class PartyManager {
         if (party.privateMode) {
             String destinationName = destination.getServerInfo().getName();
             if (party.privateServer != null && !party.privateServer.equals(destinationName)) {
-                server.getServer(party.privateServer).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
+                server.getServer(party.privateServer).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE",
+                        "false", party.id.toString(), party.leader.toString()));
                 privateServers.remove(party.privateServer);
             }
             party.privateServer = destinationName;
             privateServers.add(destinationName);
-            bridge.send(destination, "PARTY_RESERVE_PRIVATE", "true", party.leader.toString());
+            bridge.send(destination, "PARTY_RESERVE_PRIVATE",
+                    "true", party.id.toString(), party.leader.toString());
         }
     }
 
@@ -191,7 +193,8 @@ public final class PartyManager {
                     .map(connection -> connection.getServer().getServerInfo().getName()).orElse(null);
             if (reserved != null) {
                 server.getServer(reserved).ifPresent(old ->
-                        bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
+                        bridge.send(old, "PARTY_RESERVE_PRIVATE",
+                                "false", party.id.toString(), party.leader.toString()));
                 privateServers.remove(reserved);
             }
             party.privateServer = null;
@@ -201,12 +204,14 @@ public final class PartyManager {
             String currentName = connection.getServer().getServerInfo().getName();
             if (oldName != null && !oldName.equals(currentName)) {
                 server.getServer(oldName).ifPresent(old ->
-                        bridge.send(old, "PARTY_RESERVE_PRIVATE", "false", party.leader.toString()));
+                        bridge.send(old, "PARTY_RESERVE_PRIVATE",
+                                "false", party.id.toString(), party.leader.toString()));
                 privateServers.remove(oldName);
             }
             party.privateServer = currentName;
             privateServers.add(currentName);
-            bridge.send(connection.getServer(), "PARTY_RESERVE_PRIVATE", "true", party.leader.toString());
+            bridge.send(connection.getServer(), "PARTY_RESERVE_PRIVATE",
+                    "true", party.id.toString(), party.leader.toString());
         });
     }
 
