@@ -52,6 +52,7 @@ public final class PartyManager {
     private Party create(UUID leader) {
         Party party = new Party(leader);
         parties.put(leader, party);
+        updatePrivateReservation(party, currentServerName(leader));
         return party;
     }
 
@@ -91,7 +92,7 @@ public final class PartyManager {
         Party party = requireLeader(leader);
         if (!party.members.contains(target)) throw new IllegalStateException("That player is not in your party.");
         party.leader = target;
-        if (party.privateMode) setPrivateServer(party, true);
+        updatePrivateReservation(party, currentServerName(target));
         broadcast(party, "<green>" + Text.escape(name(target)) + " is now the party leader.");
     }
 
@@ -104,13 +105,13 @@ public final class PartyManager {
         if (party == null) throw new IllegalStateException("You are not in a party.");
         party.members.remove(player);
         if (party.members.isEmpty()) {
-            setPrivateServer(party, false);
+            releasePrivateServer(party);
             return;
         }
         if (party.leader.equals(player)) {
             UUID next = party.members.iterator().next();
             party.leader = next;
-            if (party.privateMode) setPrivateServer(party, true);
+            updatePrivateReservation(party, currentServerName(next));
             broadcast(party, "<gray>The party leader left. " + Text.escape(name(next)) + " is now the leader.");
         } else {
             broadcast(party, "<gray>" + Text.escape(playerName) + " left the party.");
@@ -155,18 +156,7 @@ public final class PartyManager {
                         }
                     }));
         }
-        if (party.privateMode) {
-            String destinationName = destination.getServerInfo().getName();
-            if (party.privateServer != null && !party.privateServer.equals(destinationName)) {
-                server.getServer(party.privateServer).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE",
-                        "false", party.id.toString(), party.leader.toString()));
-                privateServers.remove(party.privateServer);
-            }
-            party.privateServer = destinationName;
-            privateServers.add(destinationName);
-            bridge.send(destination, "PARTY_RESERVE_PRIVATE",
-                    "true", party.id.toString(), party.leader.toString());
-        }
+        updatePrivateReservation(party, destination.getServerInfo().getName());
     }
 
     public boolean isPrivateServer(String serverName) {
@@ -186,33 +176,53 @@ public final class PartyManager {
     }
 
     private void setPrivateServer(Party party, boolean enabled) {
-        String oldName = party.privateServer;
-        if (!enabled) {
-            String reserved = oldName != null ? oldName : server.getPlayer(party.leader)
-                    .flatMap(Player::getCurrentServer)
-                    .map(connection -> connection.getServer().getServerInfo().getName()).orElse(null);
-            if (reserved != null) {
-                server.getServer(reserved).ifPresent(old ->
-                        bridge.send(old, "PARTY_RESERVE_PRIVATE",
-                                "false", party.id.toString(), party.leader.toString()));
-                privateServers.remove(reserved);
+        String currentServer = currentServerName(party.leader);
+        if (currentServer != null) {
+            if (!enabled && !party.members.isEmpty() && isManhuntServer(currentServer)) {
+                updatePrivateReservation(party, currentServer);
+            } else if (enabled) {
+                updatePrivateReservation(party, currentServer);
+            } else {
+                releasePrivateServer(party);
             }
-            party.privateServer = null;
+        } else if (!enabled && party.members.isEmpty()) {
+            releasePrivateServer(party);
+        }
+    }
+
+    private void updatePrivateReservation(Party party, String serverName) {
+        if (party.members.isEmpty() || serverName == null
+                || (!party.privateMode && !isManhuntServer(serverName))) {
+            releasePrivateServer(party);
             return;
         }
-        server.getPlayer(party.leader).flatMap(Player::getCurrentServer).ifPresent(connection -> {
-            String currentName = connection.getServer().getServerInfo().getName();
-            if (oldName != null && !oldName.equals(currentName)) {
-                server.getServer(oldName).ifPresent(old ->
-                        bridge.send(old, "PARTY_RESERVE_PRIVATE",
-                                "false", party.id.toString(), party.leader.toString()));
-                privateServers.remove(oldName);
-            }
-            party.privateServer = currentName;
-            privateServers.add(currentName);
-            bridge.send(connection.getServer(), "PARTY_RESERVE_PRIVATE",
-                    "true", party.id.toString(), party.leader.toString());
-        });
+        if (party.privateServer != null && !party.privateServer.equalsIgnoreCase(serverName)) {
+            releasePrivateServer(party);
+        }
+        RegisteredServer destination = server.getServer(serverName).orElse(null);
+        if (destination == null) return;
+        party.privateServer = serverName;
+        privateServers.add(serverName);
+        bridge.send(destination, "PARTY_RESERVE_PRIVATE",
+                "true", party.id.toString(), party.leader.toString());
+    }
+
+    private void releasePrivateServer(Party party) {
+        String reservedServer = party.privateServer;
+        if (reservedServer == null) return;
+        server.getServer(reservedServer).ifPresent(old -> bridge.send(old, "PARTY_RESERVE_PRIVATE",
+                "false", party.id.toString(), party.leader.toString()));
+        privateServers.remove(reservedServer);
+        party.privateServer = null;
+    }
+
+    private String currentServerName(UUID playerId) {
+        return server.getPlayer(playerId).flatMap(Player::getCurrentServer)
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse(null);
+    }
+
+    private boolean isManhuntServer(String serverName) {
+        return serverName.regionMatches(true, 0, "manhunt-", 0, "manhunt-".length());
     }
 
     private void broadcast(Party party, String message) {
