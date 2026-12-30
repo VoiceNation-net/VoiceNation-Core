@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.8.0",
+        version = "1.8.1",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -115,7 +115,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("hub", command);
         server.getCommandManager().register("lobby", command, "l");
         server.getCommandManager().register("leave", command);
-        server.getCommandManager().register("rejoin", new RejoinCommand(server, reconnectSessions));
+        server.getCommandManager().register("rejoin", new RejoinCommand(server, reconnectSessions), "reconnect");
         server.getCommandManager().register("punish", command);
         server.getCommandManager().register("checkpunish", command);
         server.getCommandManager().register("unpunish", command);
@@ -168,7 +168,7 @@ public class VoiceNationCore {
             String serverName = connection.getServer().getServerInfo().getName();
             if (RejoinCommand.isManhuntServer(serverName)) {
                 reconnectSessions.put(event.getPlayer().getUniqueId(),
-                        new RejoinCommand.ReconnectSession(serverName, now + 30_000L));
+                        new RejoinCommand.ReconnectSession(serverName, now + 60_000L));
             }
         });
         if (sessionTracker != null) {
