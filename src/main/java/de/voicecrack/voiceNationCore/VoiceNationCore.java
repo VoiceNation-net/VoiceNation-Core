@@ -36,7 +36,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.8.2",
+        version = "1.9.1",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -204,8 +204,9 @@ public class VoiceNationCore {
 
     private void updateManhuntMatchState(String serverName, String state) {
         String normalizedServer = serverName.toLowerCase(Locale.ROOT);
-        manhuntMatchStates.put(normalizedServer, state);
-        if (state.equals("WAITING") || state.equals("ENDING")) {
+        String normalizedState = state.toUpperCase(Locale.ROOT);
+        manhuntMatchStates.put(normalizedServer, normalizedState);
+        if (normalizedState.equals("WAITING") || normalizedState.equals("ENDING")) {
             reconnectSessions.entrySet().removeIf(entry ->
                     entry.getValue().serverName().equalsIgnoreCase(serverName));
         }
