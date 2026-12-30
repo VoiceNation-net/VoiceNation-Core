@@ -3,6 +3,7 @@ package de.voicecrack.voiceNationCore;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.Dependency;
@@ -10,6 +11,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import com.velocitypowered.api.scheduler.ScheduledTask;
 import de.voicecrack.voiceNationCore.commands.CoreCommand;
+import de.voicecrack.voiceNationCore.commands.RejoinCommand;
 import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -25,11 +27,14 @@ import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.5.12",
+        version = "1.8.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -55,6 +60,8 @@ public class VoiceNationCore {
     private PluginMessageBridge bridge;
     private SessionTracker sessionTracker;
     private ScheduledTask manhuntHealthTask;
+    private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions =
+            new ConcurrentHashMap<>();
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
     @Inject
@@ -108,7 +115,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("hub", command);
         server.getCommandManager().register("lobby", command, "l");
         server.getCommandManager().register("leave", command);
-        server.getCommandManager().register("manhunt", command);
+        server.getCommandManager().register("rejoin", new RejoinCommand(server, reconnectSessions));
         server.getCommandManager().register("punish", command);
         server.getCommandManager().register("checkpunish", command);
         server.getCommandManager().register("unpunish", command);
@@ -155,12 +162,29 @@ public class VoiceNationCore {
 
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
+        long now = System.currentTimeMillis();
+        reconnectSessions.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+        event.getPlayer().getCurrentServer().ifPresent(connection -> {
+            String serverName = connection.getServer().getServerInfo().getName();
+            if (RejoinCommand.isManhuntServer(serverName)) {
+                reconnectSessions.put(event.getPlayer().getUniqueId(),
+                        new RejoinCommand.ReconnectSession(serverName, now + 30_000L));
+            }
+        });
         if (sessionTracker != null) {
             sessionTracker.finish(event.getPlayer().getUniqueId());
         }
         if (partyManager != null) {
             partyManager.leaveOnDisconnect(event.getPlayer().getUniqueId(), event.getPlayer().getUsername());
         }
+    }
+
+    @Subscribe
+    public void onServerPostConnect(ServerPostConnectEvent event) {
+        String connectedServer = event.getPlayer().getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        reconnectSessions.computeIfPresent(event.getPlayer().getUniqueId(), (uuid, session) ->
+                session.serverName().equalsIgnoreCase(connectedServer) ? null : session);
     }
 
     private void initializeTabPlaceholderHook() {

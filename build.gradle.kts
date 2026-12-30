@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "de.voicecrack"
-version = "1.5.12"
+version = providers.gradleProperty("version").get()
 
 repositories {
     mavenCentral()
