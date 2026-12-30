@@ -16,6 +16,7 @@ import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerPing;
+import de.voicecrack.voiceNationCore.commands.RejoinCommand;
 import de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
@@ -35,12 +36,14 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 public final class CoreListener {
     private static final int MAX_PLUGIN_MESSAGE_ARGUMENTS = 32767;
@@ -55,11 +58,17 @@ public final class CoreListener {
     private final ChatBufferManager chatBuffer;
     private final SessionTracker sessions;
     private final Logger logger;
+    private final BiConsumer<String, String> matchStateHandler;
+    private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions;
     private final ConcurrentMap<UUID, PendingServerStatus> pendingServerStatuses = new ConcurrentHashMap<>();
+    private static final Set<String> MANHUNT_MATCH_STATES = Set.of(
+            "WAITING", "STARTING", "WAITING_FOR_RUNNER", "HEADSTART", "INGAME", "PAUSED", "ENDING");
 
     public CoreListener(ProxyServer server, Database database, PluginConfig config, PluginMessageBridge bridge,
                         FriendManager friends, PartyManager parties, PunishmentManager punishments,
-                        ReportManager reports, ChatBufferManager chatBuffer, SessionTracker sessions, Logger logger) {
+                        ReportManager reports, ChatBufferManager chatBuffer, SessionTracker sessions, Logger logger,
+                        BiConsumer<String, String> matchStateHandler,
+                        ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions) {
         this.server = server;
         this.database = database;
         this.config = config;
@@ -71,6 +80,8 @@ public final class CoreListener {
         this.chatBuffer = chatBuffer;
         this.sessions = sessions;
         this.logger = logger;
+        this.matchStateHandler = matchStateHandler;
+        this.reconnectSessions = reconnectSessions;
     }
 
     @Subscribe(order = PostOrder.FIRST)
@@ -121,7 +132,15 @@ public final class CoreListener {
     @Subscribe(order = PostOrder.LAST)
     public void onServerPreConnect(ServerPreConnectEvent event) {
         RegisteredServer requested = event.getOriginalServer();
-        if (!parties.isManhuntServerName(requested.getServerInfo().getName())) return;
+        String requestedName = requested.getServerInfo().getName();
+        if (!parties.isManhuntServerName(requestedName)) return;
+
+        RejoinCommand.ReconnectSession session = reconnectSessions.get(event.getPlayer().getUniqueId());
+        if (session != null && session.expiresAtMillis() > System.currentTimeMillis()
+                && session.serverName().equalsIgnoreCase(requestedName)) {
+            event.setResult(ServerPreConnectEvent.ServerResult.allowed(requested));
+            return;
+        }
 
         Optional<RegisteredServer> destination =
                 parties.resolveManhuntDestination(event.getPlayer(), requested);
@@ -249,6 +268,10 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     updateManhuntStatus(connection, args);
                 }
+                case "MATCH_STATE" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    updateManhuntMatchState(connection, sender, args);
+                }
                 case "MANHUNT_ROUTE_REQUEST" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     String sourceServer = connection.getServer().getServerInfo().getName();
@@ -297,6 +320,19 @@ public final class CoreListener {
         } catch (NumberFormatException exception) {
             logger.warn("Ignoring MANHUNT_STATUS with invalid player counts from {}.", serverName);
         }
+    }
+
+    private void updateManhuntMatchState(ServerConnection source, Player sender, String[] args) {
+        String serverName = source.getServer().getServerInfo().getName();
+        String senderServer = sender.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (args.length != 1 || !parties.isManhuntServerName(serverName)
+                || !serverName.equalsIgnoreCase(senderServer)
+                || !MANHUNT_MATCH_STATES.contains(args[0])) {
+            invalidPayload(sender, "MATCH_STATE");
+            return;
+        }
+        matchStateHandler.accept(serverName, args[0]);
     }
 
     private void requestServerCounts(ServerConnection source, String[] args) {
