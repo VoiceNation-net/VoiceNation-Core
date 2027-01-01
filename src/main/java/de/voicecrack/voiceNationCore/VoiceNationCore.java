@@ -28,6 +28,9 @@ import de.voicecrack.voiceNationCore.managers.SessionTracker;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
 import org.slf4j.Logger;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.UUID;
@@ -37,7 +40,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.10.1",
+        version = "1.11.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -80,6 +83,7 @@ public class VoiceNationCore {
     @Subscribe
     public void onProxyInitialization(ProxyInitializeEvent event) {
         try {
+            ensureGuiTextureConfig();
             config = PluginConfig.load(dataDirectory);
             database = new Database(config);
             database.initializeSchema().whenComplete((ignored, error) -> {
@@ -236,7 +240,7 @@ public class VoiceNationCore {
         if (server.getPluginManager().getPlugin("tab").isEmpty()) {
             return;
         }
-        TabPlaceholderHook hook = new TabPlaceholderHook(server, friendManager, partyManager, logger);
+        TabPlaceholderHook hook = new TabPlaceholderHook(this, server, friendManager, partyManager, logger);
         try {
             hook.register();
             server.getEventManager().register(this, hook);
@@ -251,6 +255,16 @@ public class VoiceNationCore {
             hook.close();
             logger.warn("TAB is present but its placeholder integration could not be initialized; continuing without it.",
                     exception);
+        }
+    }
+
+    private void ensureGuiTextureConfig() throws IOException {
+        Path target = dataDirectory.resolve("gui-textures.yml");
+        if (Files.exists(target)) return;
+        Files.createDirectories(dataDirectory);
+        try (InputStream template = getClass().getClassLoader().getResourceAsStream("gui-textures.yml")) {
+            if (template == null) throw new IOException("Missing gui-textures.yml resource.");
+            Files.copy(template, target);
         }
     }
 

@@ -31,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
@@ -46,11 +47,13 @@ public final class TabPlaceholderHook implements AutoCloseable {
             LegacyComponentSerializer.legacySection();
 
     private final ProxyServer server;
+    private final Object plugin;
     private final FriendManager friends;
     private final PartyManager parties;
     private final Logger logger;
     private final ConcurrentMap<UUID, List<FriendManager.PlayerRecord>> friendCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Long> nextRefreshAt = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, Object> serverConnectionGenerations = new ConcurrentHashMap<>();
     private final Set<UUID> refreshInProgress = ConcurrentHashMap.newKeySet();
     private final Set<UUID> refreshAgain = ConcurrentHashMap.newKeySet();
     private final List<PlayerPlaceholder> placeholders = new CopyOnWriteArrayList<>();
@@ -66,7 +69,9 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private boolean tabLoadHandlerRegistered;
     private volatile boolean closed;
 
-    public TabPlaceholderHook(ProxyServer server, FriendManager friends, PartyManager parties, Logger logger) {
+    public TabPlaceholderHook(Object plugin, ProxyServer server, FriendManager friends,
+                              PartyManager parties, Logger logger) {
+        this.plugin = plugin;
         this.server = server;
         this.friends = friends;
         this.parties = parties;
@@ -98,12 +103,26 @@ public final class TabPlaceholderHook implements AutoCloseable {
 
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
+        serverConnectionGenerations.remove(event.getPlayer().getUniqueId());
         refreshFriends(event.getPlayer().getUniqueId(), true);
     }
 
     @Subscribe
     public void onServerPostConnect(ServerPostConnectEvent event) {
-        refreshPlayerAndFriends(event.getPlayer().getUniqueId());
+        UUID playerId = event.getPlayer().getUniqueId();
+        String destinationName = event.getPlayer().getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        Object generation = new Object();
+        serverConnectionGenerations.put(playerId, generation);
+        refreshPlayerAndFriends(playerId);
+        server.getScheduler().buildTask(plugin, () -> {
+            if (closed || serverConnectionGenerations.get(playerId) != generation) return;
+            Player current = server.getPlayer(playerId).orElse(null);
+            if (current == null || !current.getCurrentServer().map(connection ->
+                    connection.getServer().getServerInfo().getName().equalsIgnoreCase(destinationName))
+                    .orElse(false)) return;
+            refreshPlayerAndFriends(playerId);
+        }).delay(1, TimeUnit.SECONDS).schedule();
     }
 
     private void registerPlaceholders(PlaceholderManager manager) {
@@ -378,6 +397,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
         nextRefreshAt.clear();
         refreshInProgress.clear();
         refreshAgain.clear();
+        serverConnectionGenerations.clear();
         eventBus = null;
     }
 
