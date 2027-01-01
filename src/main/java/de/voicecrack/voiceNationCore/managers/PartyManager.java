@@ -27,6 +27,7 @@ public final class PartyManager {
         private volatile boolean privateMode;
         private volatile String privateServer;
         private Party(UUID leader) { this.leader = leader; members.add(leader); }
+        public UUID id() { return id; }
         public UUID leader() { return leader; }
         public Set<UUID> members() { return Set.copyOf(members); }
         public Set<UUID> membersAndInvites() {
@@ -85,6 +86,7 @@ public final class PartyManager {
             throw new IllegalStateException("Your party is full.");
         }
         party.invites.add(target);
+        if (party.privateServer != null) updatePrivateReservation(party, party.privateServer);
     }
 
     public synchronized void accept(UUID player, UUID leader) {
@@ -93,12 +95,14 @@ public final class PartyManager {
         if (parties.containsKey(player)) leave(player);
         party.members.add(player);
         parties.put(player, party);
+        if (party.privateServer != null) updatePrivateReservation(party, party.privateServer);
         broadcast(party, "<green>" + Text.escape(server.getPlayer(player).map(Player::getUsername).orElse("A player")) + " joined the party.");
     }
 
     public synchronized void deny(UUID player, UUID leader) {
         Party party = parties.get(leader);
         if (party == null || !party.invites.remove(player)) throw new IllegalStateException("You do not have a pending party invite from that player.");
+        if (party.privateServer != null) updatePrivateReservation(party, party.privateServer);
     }
 
     public synchronized void kick(UUID leader, UUID target) {
@@ -107,6 +111,7 @@ public final class PartyManager {
         parties.remove(target);
         notify(target, "<red>You were removed from the party.");
         broadcast(party, "<gray>" + Text.escape(name(target)) + " was removed from the party.");
+        if (party.privateServer != null) updatePrivateReservation(party, party.privateServer);
     }
 
     public synchronized void promote(UUID leader, UUID target) {
@@ -136,6 +141,7 @@ public final class PartyManager {
             broadcast(party, "<gray>The party leader left. " + Text.escape(name(next)) + " is now the leader.");
         } else {
             broadcast(party, "<gray>" + Text.escape(playerName) + " left the party.");
+            if (party.privateServer != null) updatePrivateReservation(party, party.privateServer);
         }
     }
 
@@ -297,7 +303,9 @@ public final class PartyManager {
         privateServers.add(normalizedServerName);
         privatePartyByServer.put(normalizedServerName, party.id);
         bridge.send(destination, "PARTY_RESERVE_PRIVATE",
-                "true", party.id.toString(), party.leader.toString());
+                "true", party.id.toString(), party.leader.toString(),
+                party.membersAndInvites().stream().map(UUID::toString)
+                        .sorted().collect(java.util.stream.Collectors.joining(",")));
     }
 
     private void releasePrivateServer(Party party) {
@@ -317,8 +325,7 @@ public final class PartyManager {
     }
 
     private boolean isManhuntServer(String serverName) {
-        return serverName != null && (serverName.equalsIgnoreCase("manhunt")
-                || serverName.regionMatches(true, 0, "manhunt-", 0, "manhunt-".length()));
+        return serverName != null && serverName.regionMatches(true, 0, "manhunt-", 0, 8);
     }
 
     private boolean hasCapacity(RegisteredServer destination, Party party, Player player) {

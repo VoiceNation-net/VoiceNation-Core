@@ -22,6 +22,7 @@ import de.voicecrack.voiceNationCore.config.PluginConfig;
 import de.voicecrack.voiceNationCore.database.Database;
 import de.voicecrack.voiceNationCore.managers.ChatBufferManager;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
+import de.voicecrack.voiceNationCore.managers.ManhuntRouter;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
@@ -60,6 +61,7 @@ public final class CoreListener {
     private final Logger logger;
     private final BiConsumer<String, String> matchStateHandler;
     private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions;
+    private final ManhuntRouter manhuntRouter;
     private final ConcurrentMap<UUID, PendingServerStatus> pendingServerStatuses = new ConcurrentHashMap<>();
     private static final Set<String> MANHUNT_MATCH_STATES = Set.of(
             "WAITING", "STARTING", "WAITING_FOR_RUNNER", "HEADSTART", "INGAME", "PAUSED", "ENDING");
@@ -68,7 +70,8 @@ public final class CoreListener {
                         FriendManager friends, PartyManager parties, PunishmentManager punishments,
                         ReportManager reports, ChatBufferManager chatBuffer, SessionTracker sessions, Logger logger,
                         BiConsumer<String, String> matchStateHandler,
-                        ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions) {
+                        ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions,
+                        ManhuntRouter manhuntRouter) {
         this.server = server;
         this.database = database;
         this.config = config;
@@ -82,6 +85,7 @@ public final class CoreListener {
         this.logger = logger;
         this.matchStateHandler = matchStateHandler;
         this.reconnectSessions = reconnectSessions;
+        this.manhuntRouter = manhuntRouter;
     }
 
     @Subscribe(order = PostOrder.FIRST)
@@ -142,8 +146,7 @@ public final class CoreListener {
             return;
         }
 
-        Optional<RegisteredServer> destination =
-                parties.resolveManhuntDestination(event.getPlayer(), requested);
+        Optional<RegisteredServer> destination = manhuntRouter.resolve(event.getPlayer(), requested);
         if (destination.isPresent()) {
             if (!destination.get().equals(requested)) {
                 event.setResult(ServerPreConnectEvent.ServerResult.allowed(destination.get()));
@@ -152,10 +155,8 @@ public final class CoreListener {
         }
 
         event.getPlayer().sendMessage(Text.message(
-                "<red>All Manhunt servers are currently full, offline, or reserved. Returning to the lobby.</red>"));
-        RegisteredServer lobby = server.getServer(config.lobbyServer()).orElse(null);
-        event.setResult(lobby == null ? ServerPreConnectEvent.ServerResult.denied()
-                : ServerPreConnectEvent.ServerResult.allowed(lobby));
+                "<red>Aktuell sind alle Manhunt-Server belegt oder im Spiel. Bitte versuche es gleich erneut!</red>"));
+        event.setResult(ServerPreConnectEvent.ServerResult.denied());
     }
 
     @Subscribe
@@ -281,7 +282,7 @@ public final class CoreListener {
                             || !sourceServer.equalsIgnoreCase(playerServer)) {
                         invalidPayload(sender, "MANHUNT_ROUTE_REQUEST");
                     } else {
-                        parties.connectToManhunt(sender);
+                        manhuntRouter.connectToBestServer(sender, sourceServer);
                     }
                 }
                 case "PLAYTIME_RESPONSE" -> {
@@ -300,15 +301,51 @@ public final class CoreListener {
     }
 
     private void updateManhuntStatus(ServerConnection source, String[] args) {
-        if (args.length != 2) {
-            logger.warn("Ignoring MANHUNT_STATUS with an invalid field count.");
-            return;
-        }
         String serverName = source.getServer().getServerInfo().getName();
         if (!parties.isManhuntServerName(serverName)) {
             logger.warn("Ignoring MANHUNT_STATUS from non-Manhunt server {}.", serverName);
             return;
         }
+        if (args.length == 2) {
+            updateLegacyManhuntStatus(serverName, args);
+            return;
+        }
+        if (args.length != 5) {
+            logger.warn("Ignoring MANHUNT_STATUS with an invalid field count.");
+            return;
+        }
+        String state = args[0].toUpperCase(java.util.Locale.ROOT);
+        if (!MANHUNT_MATCH_STATES.contains(state)) {
+            logger.warn("Ignoring MANHUNT_STATUS with an invalid state from {}.", serverName);
+            return;
+        }
+        try {
+            int onlineCount = Integer.parseInt(args[1]);
+            int maxPlayers = Integer.parseInt(args[2]);
+            if (onlineCount < 0 || maxPlayers < 1) {
+                logger.warn("Ignoring MANHUNT_STATUS with invalid player counts from {}.", serverName);
+                return;
+            }
+            if (!args[3].equalsIgnoreCase("true") && !args[3].equalsIgnoreCase("false")) {
+                logger.warn("Ignoring MANHUNT_STATUS with invalid party-lock value from {}.", serverName);
+                return;
+            }
+            Set<UUID> allowedUuids = new java.util.HashSet<>();
+            if (!args[4].isBlank()) {
+                for (String value : args[4].split(",")) allowedUuids.add(UUID.fromString(value));
+            }
+            manhuntRouter.updateStatus(serverName, state, onlineCount, maxPlayers,
+                    Boolean.parseBoolean(args[3]), allowedUuids);
+            parties.updateManhuntStatus(serverName, onlineCount, maxPlayers);
+            matchStateHandler.accept(serverName, state);
+        } catch (NumberFormatException exception) {
+            logger.warn("Ignoring MANHUNT_STATUS with invalid player counts from {}.", serverName);
+        } catch (IllegalArgumentException exception) {
+            logger.warn("Ignoring MANHUNT_STATUS with invalid allowed UUIDs from {}.", serverName);
+        }
+    }
+
+    private void updateLegacyManhuntStatus(String serverName, String[] args) {
         try {
             int queuedPlayers = Integer.parseInt(args[0]);
             int maxPlayers = Integer.parseInt(args[1]);

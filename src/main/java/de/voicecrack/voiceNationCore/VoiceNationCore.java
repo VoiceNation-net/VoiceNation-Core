@@ -20,6 +20,7 @@ import de.voicecrack.voiceNationCore.integrations.TabPlaceholderHook;
 import de.voicecrack.voiceNationCore.listeners.CoreListener;
 import de.voicecrack.voiceNationCore.managers.ChatBufferManager;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
+import de.voicecrack.voiceNationCore.managers.ManhuntRouter;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
@@ -36,7 +37,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.9.1",
+        version = "1.10.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -56,6 +57,7 @@ public class VoiceNationCore {
     private PluginConfig config;
     private FriendManager friendManager;
     private PartyManager partyManager;
+    private ManhuntRouter manhuntRouter;
     private PunishmentManager punishmentManager;
     private ReportManager reportManager;
     private TabPlaceholderHook tabPlaceholderHook;
@@ -95,9 +97,10 @@ public class VoiceNationCore {
         bridge = new PluginMessageBridge(CHANNEL);
         friendManager = new FriendManager(server, database);
         partyManager = new PartyManager(server, bridge, config);
-        partyManager.refreshManhuntServerHealth();
-        manhuntHealthTask = server.getScheduler().buildTask(this, partyManager::refreshManhuntServerHealth)
-                .repeat(30, java.util.concurrent.TimeUnit.SECONDS).schedule();
+        manhuntRouter = new ManhuntRouter(server, partyManager, logger);
+        manhuntRouter.refreshServerHealth();
+        manhuntHealthTask = server.getScheduler().buildTask(this, manhuntRouter::refreshServerHealth)
+                .repeat(5, java.util.concurrent.TimeUnit.SECONDS).schedule();
         reconnectCleanupTask = server.getScheduler().buildTask(this, this::expireReconnectSessions)
                 .repeat(1, java.util.concurrent.TimeUnit.SECONDS).schedule();
         initializeTabPlaceholderHook();
@@ -113,7 +116,7 @@ public class VoiceNationCore {
         server.getEventManager().register(this, new CoreListener(
                 server, database, config, bridge, friendManager, partyManager,
                 punishmentManager, reportManager, chatBuffer, sessionTracker, logger,
-                this::updateManhuntMatchState, reconnectSessions
+                this::updateManhuntMatchState, reconnectSessions, manhuntRouter
         ));
         CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager,
                 reportManager, bridge, sessionTracker);
