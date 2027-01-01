@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -135,12 +136,12 @@ public final class TabPlaceholderHook implements AutoCloseable {
             refreshPlayerAndFriends(playerId);
         }).delay(1, TimeUnit.SECONDS).schedule();
         if (returnedFromManhunt) {
-            scheduleManhuntExitTabRefresh(playerId, destinationName, generation, 250);
-            scheduleManhuntExitTabRefresh(playerId, destinationName, generation, 750);
+            scheduleManhuntExitTabCleanup(playerId, destinationName, generation, 300);
+            scheduleManhuntExitTabCleanup(playerId, destinationName, generation, 800);
         }
     }
 
-    private void scheduleManhuntExitTabRefresh(UUID playerId, String destinationName,
+    private void scheduleManhuntExitTabCleanup(UUID playerId, String destinationName,
                                                Object generation, long delayMillis) {
         server.getScheduler().buildTask(plugin, () -> {
             if (closed || serverConnectionGenerations.get(playerId) != generation) return;
@@ -149,9 +150,29 @@ public final class TabPlaceholderHook implements AutoCloseable {
                     connection.getServer().getServerInfo().getName().equalsIgnoreCase(destinationName))
                     .orElse(false)) return;
 
+            RegisteredServer targetServer = current.getCurrentServer()
+                    .map(connection -> connection.getServer()).orElse(null);
+            if (targetServer == null || isManhuntServer(targetServer.getServerInfo().getName())) return;
+            removeStaleTabEntries(current, targetServer);
             resetManhuntRoleOrder(playerId);
             refreshTabPlayers(destinationName, playerId);
         }).delay(delayMillis, TimeUnit.MILLISECONDS).schedule();
+    }
+
+    private void removeStaleTabEntries(Player player, RegisteredServer targetServer) {
+        Set<UUID> connectedPlayerIds = new HashSet<>();
+        for (Player connectedPlayer : targetServer.getPlayersConnected()) {
+            connectedPlayerIds.add(connectedPlayer.getUniqueId());
+        }
+
+        List<UUID> staleEntryIds = new ArrayList<>();
+        for (var entry : player.getTabList().getEntries()) {
+            UUID entryId = entry.getProfile().getId();
+            if (!connectedPlayerIds.contains(entryId)) staleEntryIds.add(entryId);
+        }
+        for (UUID entryId : staleEntryIds) {
+            player.getTabList().removeEntry(entryId);
+        }
     }
 
     private void resetManhuntRoleOrder(UUID playerId) {
