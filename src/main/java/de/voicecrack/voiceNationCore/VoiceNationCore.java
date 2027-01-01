@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.11.0",
+        version = "1.11.1",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),

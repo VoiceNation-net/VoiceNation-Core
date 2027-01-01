@@ -6,6 +6,7 @@ import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.util.Text;
@@ -15,8 +16,11 @@ import me.neznamy.tab.api.event.EventBus;
 import me.neznamy.tab.api.event.EventHandler;
 import me.neznamy.tab.api.event.player.PlayerLoadEvent;
 import me.neznamy.tab.api.event.plugin.TabLoadEvent;
+import me.neznamy.tab.api.placeholder.Placeholder;
 import me.neznamy.tab.api.placeholder.PlaceholderManager;
 import me.neznamy.tab.api.placeholder.PlayerPlaceholder;
+import me.neznamy.tab.api.tablist.TabListFormatManager;
+import me.neznamy.tab.api.tablist.layout.LayoutManager;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.luckperms.api.LuckPermsProvider;
@@ -39,6 +43,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private static final int REFRESH_INTERVAL_MILLIS = 1_000;
     private static final int REFRESH_FAILURE_RETRY_MILLIS = 10_000;
     private static final int FRIEND_PLACEHOLDER_COUNT = 18;
+    private static final String MANHUNT_ROLE_ORDER_PLACEHOLDER = "%voicenation_manhunt_role_order%";
     private static final String NO_FRIENDS_ONLINE = "§7No friends online";
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final LegacyComponentSerializer LEGACY_AMPERSAND =
@@ -104,6 +109,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
         serverConnectionGenerations.remove(event.getPlayer().getUniqueId());
+        resetManhuntRoleOrder(event.getPlayer().getUniqueId());
         refreshFriends(event.getPlayer().getUniqueId(), true);
     }
 
@@ -112,6 +118,11 @@ public final class TabPlaceholderHook implements AutoCloseable {
         UUID playerId = event.getPlayer().getUniqueId();
         String destinationName = event.getPlayer().getCurrentServer()
                 .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        RegisteredServer previous = event.getPreviousServer();
+        boolean returnedFromManhunt = previous != null
+                && isManhuntServer(previous.getServerInfo().getName())
+                && !isManhuntServer(destinationName);
+        if (returnedFromManhunt) resetManhuntRoleOrder(playerId);
         Object generation = new Object();
         serverConnectionGenerations.put(playerId, generation);
         refreshPlayerAndFriends(playerId);
@@ -123,6 +134,74 @@ public final class TabPlaceholderHook implements AutoCloseable {
                     .orElse(false)) return;
             refreshPlayerAndFriends(playerId);
         }).delay(1, TimeUnit.SECONDS).schedule();
+        if (returnedFromManhunt) {
+            scheduleManhuntExitTabRefresh(playerId, destinationName, generation, 250);
+            scheduleManhuntExitTabRefresh(playerId, destinationName, generation, 750);
+        }
+    }
+
+    private void scheduleManhuntExitTabRefresh(UUID playerId, String destinationName,
+                                               Object generation, long delayMillis) {
+        server.getScheduler().buildTask(plugin, () -> {
+            if (closed || serverConnectionGenerations.get(playerId) != generation) return;
+            Player current = server.getPlayer(playerId).orElse(null);
+            if (current == null || !current.getCurrentServer().map(connection ->
+                    connection.getServer().getServerInfo().getName().equalsIgnoreCase(destinationName))
+                    .orElse(false)) return;
+
+            resetManhuntRoleOrder(playerId);
+            refreshTabPlayers(destinationName, playerId);
+        }).delay(delayMillis, TimeUnit.MILLISECONDS).schedule();
+    }
+
+    private void resetManhuntRoleOrder(UUID playerId) {
+        try {
+            TabAPI tabApi = TabAPI.getInstance();
+            if (tabApi == null) return;
+            TabPlayer tabPlayer = tabApi.getPlayer(playerId);
+            if (tabPlayer == null) return;
+            resetManhuntRoleOrder(tabApi, tabPlayer);
+        } catch (RuntimeException | LinkageError exception) {
+            logger.warn("Could not reset the Manhunt role-order placeholder for player {}.", playerId, exception);
+        }
+    }
+
+    private void resetManhuntRoleOrder(TabAPI tabApi, TabPlayer tabPlayer) {
+        Placeholder placeholder = tabApi.getPlaceholderManager()
+                .getPlaceholder(MANHUNT_ROLE_ORDER_PLACEHOLDER);
+        if (placeholder instanceof PlayerPlaceholder roleOrder) {
+            roleOrder.updateValue(tabPlayer, "0");
+        }
+    }
+
+    private void refreshTabPlayers(String destinationName, UUID returningPlayerId) {
+        try {
+            TabAPI tabApi = TabAPI.getInstance();
+            if (tabApi == null) return;
+            LayoutManager layoutManager = tabApi.getLayoutManager();
+            TabListFormatManager formatManager = tabApi.getTabListFormatManager();
+            for (TabPlayer tabPlayer : tabApi.getOnlinePlayers()) {
+                if (!destinationName.equalsIgnoreCase(tabPlayer.getServer())) continue;
+                resetManhuntRoleOrder(tabApi, tabPlayer);
+                if (tabPlayer.getUniqueId().equals(returningPlayerId)) {
+                    if (formatManager != null) {
+                        formatManager.setPrefix(tabPlayer, null);
+                        formatManager.setName(tabPlayer, null);
+                        formatManager.setSuffix(tabPlayer, null);
+                    }
+                }
+                if (layoutManager != null) layoutManager.sendLayout(tabPlayer, null);
+                for (PlayerPlaceholder placeholder : placeholders) {
+                    placeholder.update(tabPlayer);
+                }
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            logger.warn("Could not refresh TAB entries after a player returned from Manhunt.", exception);
+        }
+    }
+
+    private static boolean isManhuntServer(String serverName) {
+        return serverName.regionMatches(true, 0, "manhunt-", 0, "manhunt-".length());
     }
 
     private void registerPlaceholders(PlaceholderManager manager) {
