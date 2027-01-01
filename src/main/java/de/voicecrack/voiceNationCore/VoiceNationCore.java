@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.11.2",
+        version = "1.11.3",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -70,6 +70,7 @@ public class VoiceNationCore {
     private ScheduledTask reconnectCleanupTask;
     private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions =
             new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, ReconnectForfeit> reconnectForfeits = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> manhuntMatchStates = new ConcurrentHashMap<>();
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
@@ -120,10 +121,11 @@ public class VoiceNationCore {
         server.getEventManager().register(this, new CoreListener(
                 server, database, config, bridge, friendManager, partyManager,
                 punishmentManager, reportManager, chatBuffer, sessionTracker, logger,
-                this::updateManhuntMatchState, reconnectSessions, manhuntRouter
+                this::updateManhuntMatchState, reconnectSessions, this::forfeitReconnectSession,
+                manhuntRouter
         ));
         CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager,
-                reportManager, bridge, sessionTracker);
+                reportManager, bridge, sessionTracker, this::forfeitReconnectSession);
         server.getCommandManager().register("friend", command, "f");
         server.getCommandManager().register("party", command, "p");
         server.getCommandManager().register("hub", command);
@@ -203,6 +205,10 @@ public class VoiceNationCore {
             if (RejoinCommand.isManhuntServer(previousServer)
                     && !RejoinCommand.isManhuntServer(connectedServer)) {
                 rememberReconnect(event.getPlayer().getUniqueId(), previousServer, System.currentTimeMillis());
+            } else if (RejoinCommand.isManhuntServer(previousServer)
+                    && !previousServer.equalsIgnoreCase(connectedServer)) {
+                consumeReconnectForfeit(event.getPlayer().getUniqueId(), previousServer,
+                        System.currentTimeMillis());
             }
         }
         reconnectSessions.computeIfPresent(event.getPlayer().getUniqueId(), (uuid, session) ->
@@ -216,16 +222,20 @@ public class VoiceNationCore {
         if (normalizedState.equals("WAITING") || normalizedState.equals("ENDING")) {
             reconnectSessions.entrySet().removeIf(entry ->
                     entry.getValue().serverName().equalsIgnoreCase(serverName));
+            reconnectForfeits.entrySet().removeIf(entry ->
+                    entry.getValue().serverName().equalsIgnoreCase(serverName));
         }
     }
 
     private void expireReconnectSessions() {
         long now = System.currentTimeMillis();
         reconnectSessions.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
+        reconnectForfeits.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= now);
     }
 
     private void rememberReconnect(UUID playerId, String serverName, long now) {
         if (!RejoinCommand.isManhuntServer(serverName)) return;
+        if (consumeReconnectForfeit(playerId, serverName, now)) return;
         String matchState = manhuntMatchStates.get(serverName.toLowerCase(Locale.ROOT));
         if (matchState == null || !(matchState.equals("WAITING_FOR_RUNNER")
                 || matchState.equals("HEADSTART") || matchState.equals("INGAME")
@@ -235,6 +245,34 @@ public class VoiceNationCore {
         reconnectSessions.put(playerId,
                 new RejoinCommand.ReconnectSession(serverName, now + 60_000L));
     }
+
+    private void forfeitReconnectSession(UUID playerId, String serverName) {
+        reconnectSessions.remove(playerId);
+        String currentServer = server.getPlayer(playerId)
+                .flatMap(player -> player.getCurrentServer())
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (!serverName.equalsIgnoreCase(currentServer)) {
+            reconnectForfeits.remove(playerId);
+            return;
+        }
+        reconnectForfeits.put(playerId,
+                new ReconnectForfeit(serverName, System.currentTimeMillis() + 30_000L));
+    }
+
+    private boolean consumeReconnectForfeit(UUID playerId, String serverName, long now) {
+        ReconnectForfeit forfeit = reconnectForfeits.get(playerId);
+        if (forfeit == null) return false;
+        if (forfeit.expiresAtMillis() <= now) {
+            reconnectForfeits.remove(playerId, forfeit);
+            return false;
+        }
+        if (!forfeit.serverName().equalsIgnoreCase(serverName)) return false;
+        reconnectForfeits.remove(playerId, forfeit);
+        reconnectSessions.remove(playerId);
+        return true;
+    }
+
+    private record ReconnectForfeit(String serverName, long expiresAtMillis) { }
 
     private void initializeTabPlaceholderHook() {
         if (server.getPluginManager().getPlugin("tab").isEmpty()) {

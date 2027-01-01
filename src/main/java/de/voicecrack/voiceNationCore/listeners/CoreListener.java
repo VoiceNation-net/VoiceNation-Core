@@ -61,6 +61,7 @@ public final class CoreListener {
     private final Logger logger;
     private final BiConsumer<String, String> matchStateHandler;
     private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions;
+    private final BiConsumer<UUID, String> reconnectForfeitHandler;
     private final ManhuntRouter manhuntRouter;
     private final ConcurrentMap<UUID, PendingServerStatus> pendingServerStatuses = new ConcurrentHashMap<>();
     private static final Set<String> MANHUNT_MATCH_STATES = Set.of(
@@ -71,6 +72,7 @@ public final class CoreListener {
                         ReportManager reports, ChatBufferManager chatBuffer, SessionTracker sessions, Logger logger,
                         BiConsumer<String, String> matchStateHandler,
                         ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions,
+                        BiConsumer<UUID, String> reconnectForfeitHandler,
                         ManhuntRouter manhuntRouter) {
         this.server = server;
         this.database = database;
@@ -85,6 +87,7 @@ public final class CoreListener {
         this.logger = logger;
         this.matchStateHandler = matchStateHandler;
         this.reconnectSessions = reconnectSessions;
+        this.reconnectForfeitHandler = reconnectForfeitHandler;
         this.manhuntRouter = manhuntRouter;
     }
 
@@ -140,8 +143,11 @@ public final class CoreListener {
         if (!parties.isManhuntServerName(requestedName)) return;
 
         RejoinCommand.ReconnectSession session = reconnectSessions.get(event.getPlayer().getUniqueId());
-        if (session != null && session.expiresAtMillis() > System.currentTimeMillis()
-                && session.serverName().equalsIgnoreCase(requestedName)) {
+        if (session != null && session.expiresAtMillis() <= System.currentTimeMillis()) {
+            reconnectSessions.remove(event.getPlayer().getUniqueId(), session);
+            session = null;
+        }
+        if (session != null && session.serverName().equalsIgnoreCase(requestedName)) {
             event.setResult(ServerPreConnectEvent.ServerResult.allowed(requested));
             return;
         }
@@ -273,6 +279,10 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     updateManhuntMatchState(connection, sender, args);
                 }
+                case "MANHUNT_REJOIN_FORFEIT" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    clearManhuntReconnectSession(connection, sender, args);
+                }
                 case "MANHUNT_ROUTE_REQUEST" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     String sourceServer = connection.getServer().getServerInfo().getName();
@@ -370,6 +380,22 @@ public final class CoreListener {
             return;
         }
         matchStateHandler.accept(serverName, args[0]);
+    }
+
+    private void clearManhuntReconnectSession(ServerConnection source, Player sender, String[] args) {
+        String serverName = source.getServer().getServerInfo().getName();
+        String senderServer = sender.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (args.length != 1 || !parties.isManhuntServerName(serverName)
+                || !serverName.equalsIgnoreCase(senderServer)) {
+            invalidPayload(sender, "MANHUNT_REJOIN_FORFEIT");
+            return;
+        }
+        try {
+            reconnectForfeitHandler.accept(UUID.fromString(args[0]), serverName);
+        } catch (IllegalArgumentException exception) {
+            invalidPayload(sender, "MANHUNT_REJOIN_FORFEIT");
+        }
     }
 
     private void requestServerCounts(ServerConnection source, String[] args) {

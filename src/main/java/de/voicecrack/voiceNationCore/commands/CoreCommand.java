@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 
 public final class CoreCommand implements SimpleCommand {
     private static final UUID CONSOLE_UUID = new UUID(0L, 0L);
@@ -42,12 +43,13 @@ public final class CoreCommand implements SimpleCommand {
     private final ReportManager reports;
     private final PluginMessageBridge bridge;
     private final SessionTracker sessions;
+    private final BiConsumer<UUID, String> clearReconnectSession;
     private static final DateTimeFormatter DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     public CoreCommand(ProxyServer server, PluginConfig config, FriendManager friends, PartyManager parties,
                       PunishmentManager punishments, ReportManager reports, PluginMessageBridge bridge,
-                      SessionTracker sessions) {
+                      SessionTracker sessions, BiConsumer<UUID, String> clearReconnectSession) {
         this.server = server;
         this.config = config;
         this.friends = friends;
@@ -56,6 +58,7 @@ public final class CoreCommand implements SimpleCommand {
         this.reports = reports;
         this.bridge = bridge;
         this.sessions = sessions;
+        this.clearReconnectSession = clearReconnectSession;
     }
 
     @Override
@@ -479,6 +482,15 @@ public final class CoreCommand implements SimpleCommand {
         if (lobby.isEmpty()) {
             player.sendMessage(Text.message("<red>This game mode is currently unavailable or under maintenance."));
             return;
+        }
+        if (RejoinCommand.isManhuntServer(current)) {
+            boolean notified = player.getCurrentServer().map(connection -> bridge.send(connection,
+                    "MANHUNT_FORFEIT", player.getUniqueId().toString(), player.getUsername())).orElse(false);
+            if (!notified) {
+                player.sendMessage(Text.message("<red>Could not notify the Manhunt server. Please try again."));
+                return;
+            }
+            clearReconnectSession.accept(player.getUniqueId(), current);
         }
         connect(player, lobby.get());
     }
