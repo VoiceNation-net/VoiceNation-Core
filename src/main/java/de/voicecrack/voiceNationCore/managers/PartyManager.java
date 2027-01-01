@@ -253,7 +253,8 @@ public final class PartyManager {
     public void connectToManhunt(Player player) {
         Optional<RegisteredServer> destination = resolveManhuntDestination(player, null);
         if (destination.isEmpty()) {
-            player.sendMessage(Text.message("<red>All Manhunt servers are currently full, offline, or reserved.</red>"));
+            player.sendMessage(Text.message(
+                    "<red>All Manhunt servers are currently full or in a match. Please try again in a moment!</red>"));
             connectToLobby(player);
             return;
         }

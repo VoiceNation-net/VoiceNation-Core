@@ -155,7 +155,7 @@ public final class CoreListener {
         }
 
         event.getPlayer().sendMessage(Text.message(
-                "<red>Aktuell sind alle Manhunt-Server belegt oder im Spiel. Bitte versuche es gleich erneut!</red>"));
+                "<red>All Manhunt servers are currently full or in a match. Please try again in a moment!</red>"));
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
     }
 

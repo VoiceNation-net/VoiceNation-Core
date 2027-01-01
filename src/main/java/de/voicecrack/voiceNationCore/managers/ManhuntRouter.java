@@ -24,7 +24,7 @@ public final class ManhuntRouter {
     private static final long HEALTH_TIMEOUT_MILLIS = 10_000L;
     private static final long RESERVATION_TIMEOUT_MILLIS = 30_000L;
     private static final String NO_SERVER_MESSAGE =
-            "<red>Aktuell sind alle Manhunt-Server belegt oder im Spiel. Bitte versuche es gleich erneut!</red>";
+            "<red>All Manhunt servers are currently full or in a match. Please try again in a moment!</red>";
     private static final Set<String> ACCEPTING_STATES = Set.of("WAITING", "STARTING");
 
     private record ServerStatus(String state, int onlineCount, int maxPlayers, boolean partyLocked,
@@ -195,9 +195,12 @@ public final class ManhuntRouter {
         if (connectedPlayers > 0 && !freshHeartbeat) return null;
 
         if (connectedPlayers == 0) {
+            boolean freshAcceptingStatus = freshHeartbeat && ACCEPTING_STATES.contains(status.state());
             return new Candidate(registered, 0,
                     freshHeartbeat ? status.maxPlayers() : serverHealth.maxPlayers(),
-                    "WAITING", false, Set.of());
+                    freshAcceptingStatus ? status.state() : "WAITING",
+                    freshAcceptingStatus && status.partyLocked(),
+                    freshAcceptingStatus ? status.allowedUuids() : Set.of());
         }
 
         int onlineCount = Math.max(connectedPlayers, status.onlineCount());
