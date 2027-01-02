@@ -3,6 +3,7 @@ package de.voicecrack.voiceNationCore.config;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -14,7 +15,59 @@ import java.util.Map;
 import java.util.Set;
 
 public final class BadgesConfig {
-    public record Rank(String id, Set<String> groups, String permission, String glyph) {}
+    private static final String MIGRATED_RANK_ORDER = """
+            rank-order:
+              - OWNER
+              - ADMIN
+              - MOD
+              - SUP
+              - ULTRA
+              - ELITE
+              - PRO
+              - PREMIUM
+              - PLAYER
+            """;
+    private static final String MIGRATED_RANKS = """
+            ranks:
+              OWNER:
+                groups: ["owner"]
+                color: "#C43CE0"
+                glyph: "\\uE101"
+              ADMIN:
+                groups: ["admin"]
+                color: "#AA0000"
+                glyph: "\\uE102"
+              MOD:
+                groups: ["moderator"]
+                color: "#D93636"
+                glyph: "\\uE103"
+              SUP:
+                groups: ["supporter"]
+                color: "#D98C00"
+                glyph: "\\uE104"
+              ULTRA:
+                groups: ["ultra"]
+                color: "#E03CE0"
+                glyph: "\\uE105"
+              ELITE:
+                groups: ["elite"]
+                color: "#2EAD3B"
+                glyph: "\\uE106"
+              PRO:
+                groups: ["pro"]
+                color: "#1FA2B8"
+                glyph: "\\uE107"
+              PREMIUM:
+                groups: ["premium"]
+                color: "#D99B00"
+                glyph: "\\uE108"
+              PLAYER:
+                groups: ["default"]
+                color: "#6E737B"
+                glyph: "\\uE109"
+            """;
+
+    public record Rank(String id, Set<String> groups, String permission, String glyph, String color) {}
 
     private final boolean enabled;
     private final String font;
@@ -40,6 +93,7 @@ public final class BadgesConfig {
                 Files.copy(input, file);
             }
         }
+        migrateDefaults(file);
 
         try (InputStream input = Files.newInputStream(file)) {
             Object loaded = new Yaml().load(input);
@@ -47,7 +101,7 @@ public final class BadgesConfig {
                 throw new IllegalStateException("badges.yml must contain a YAML mapping.");
             }
             Map<String, Object> root = stringMap(rawRoot);
-            boolean enabled = bool(root.get("enabled"), false);
+            boolean enabled = bool(root.get("enabled"), true);
             String font = scalar(root.get("font"), "voicenation:gui");
             if (!font.matches("[a-z0-9._-]+:[a-z0-9/._-]+")) {
                 throw new IllegalStateException("badges.yml font must be a namespaced key.");
@@ -66,14 +120,50 @@ public final class BadgesConfig {
                     if (!group.isBlank()) groups.add(group.toLowerCase(Locale.ROOT));
                 }
                 String glyph = validateGlyph(scalar(rawRank.get("glyph"), ""), "rank " + key);
+                String color = scalar(rawRank.get("color"), "#FFFFFF");
+                if (!color.matches("#[0-9A-Fa-f]{6}")) {
+                    throw new IllegalStateException("badges.yml rank " + key + " color must be a hex RGB value.");
+                }
                 ranks.add(new Rank(
-                        key, Set.copyOf(groups), scalar(rawRank.get("permission"), ""), glyph));
+                        key, Set.copyOf(groups), scalar(rawRank.get("permission"), ""), glyph, color));
             }
 
             Map<String, String> roleGlyphs = glyphMap(section(root.get("role-glyphs")), "role");
             Map<String, String> scoreboardIcons = glyphMap(section(root.get("scoreboard-icons")), "scoreboard icon");
             return new BadgesConfig(enabled, font, ranks, roleGlyphs, scoreboardIcons);
         }
+    }
+
+    private static void migrateDefaults(Path file) throws Exception {
+        String contents = Files.readString(file, StandardCharsets.UTF_8);
+        Object loaded = new Yaml().load(contents);
+        if (!(loaded instanceof Map<?, ?> rawRoot)) return;
+        Map<String, Object> root = stringMap(rawRoot);
+        int configVersion = integer(root.get("config-version"), 0);
+        if (configVersion >= 3) return;
+        if (configVersion < 2) {
+            contents = contents.replaceFirst("(?m)^enabled:[ \\t]*false[ \\t]*$", "enabled: true");
+        }
+        if (configVersion < 3) {
+            contents = replaceSection(contents, "rank-order", "ranks", MIGRATED_RANK_ORDER);
+            contents = replaceSection(contents, "ranks", "role-glyphs", MIGRATED_RANKS);
+        }
+        if (root.containsKey("config-version")) {
+            contents = contents.replaceFirst("(?m)^config-version:[^\\r\\n]*$", "config-version: 3");
+        } else {
+            contents = contents.stripTrailing() + "\n\nconfig-version: 3\n";
+        }
+        Files.writeString(file, contents, StandardCharsets.UTF_8);
+    }
+
+    private static String replaceSection(String contents, String section, String nextSection, String replacement) {
+        String expression = "(?ms)^" + java.util.regex.Pattern.quote(section)
+                + ":[ \\t]*\\r?\\n.*?(?=^" + java.util.regex.Pattern.quote(nextSection) + ":[ \\t]*$)";
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(expression).matcher(contents);
+        if (!matcher.find()) {
+            throw new IllegalStateException("badges.yml is missing the " + section + " section for migration.");
+        }
+        return matcher.replaceFirst(java.util.regex.Matcher.quoteReplacement(replacement + "\n"));
     }
 
     public boolean enabled() {
@@ -151,5 +241,14 @@ public final class BadgesConfig {
     private static boolean bool(Object value, boolean fallback) {
         return value instanceof Boolean result ? result
                 : value == null ? fallback : Boolean.parseBoolean(String.valueOf(value));
+    }
+
+    private static int integer(Object value, int fallback) {
+        if (value instanceof Number number) return number.intValue();
+        try {
+            return value == null ? fallback : Integer.parseInt(String.valueOf(value));
+        } catch (NumberFormatException exception) {
+            return fallback;
+        }
     }
 }

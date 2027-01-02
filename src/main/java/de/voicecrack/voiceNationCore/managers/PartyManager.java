@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 public final class PartyManager {
     public static final int MAX_PARTY_SIZE = 4;
@@ -45,16 +46,19 @@ public final class PartyManager {
     private final ProxyServer server;
     private final PluginMessageBridge bridge;
     private final PluginConfig config;
+    private final Function<Player, String> partyRankPrefix;
     private final Map<UUID, Party> parties = new ConcurrentHashMap<>();
     private final Set<String> privateServers = ConcurrentHashMap.newKeySet();
     private final Map<String, UUID> privatePartyByServer = new ConcurrentHashMap<>();
     private final Map<String, ManhuntStatus> manhuntStatuses = new ConcurrentHashMap<>();
     private final Map<String, ManhuntHealth> manhuntHealth = new ConcurrentHashMap<>();
 
-    public PartyManager(ProxyServer server, PluginMessageBridge bridge, PluginConfig config) {
+    public PartyManager(ProxyServer server, PluginMessageBridge bridge, PluginConfig config,
+                        Function<Player, String> partyRankPrefix) {
         this.server = server;
         this.bridge = bridge;
         this.config = config;
+        this.partyRankPrefix = partyRankPrefix;
     }
 
     public Optional<Party> party(UUID member) { return Optional.ofNullable(parties.get(member)); }
@@ -159,7 +163,9 @@ public final class PartyManager {
     public void chat(Player sender, String message) {
         Party party = parties.get(sender.getUniqueId());
         if (party == null) throw new IllegalStateException("You are not in a party.");
-        String formatted = "<#E03CE0>[Party] <#FF55FF>" + Text.escape(sender.getUsername()) + " <dark_gray>┃ <white>" + Text.escape(message);
+        String formatted = "<#E03CE0>[Party] " + partyRankPrefix.apply(sender)
+                + "<#FF55FF>" + Text.escape(sender.getUsername()) + " <dark_gray>┃ <white>"
+                + Text.escape(message);
         for (UUID member : party.members()) notify(member, formatted);
     }
 

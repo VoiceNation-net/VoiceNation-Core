@@ -273,6 +273,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
         register("%voicenation_manhunt_role_badge%", this::manhuntRoleBadge);
         for (String icon : SCOREBOARD_ICON_IDS) {
             register("%voicenation_scoreboard_" + icon + "%", player -> scoreboardIcon(icon));
+            register("%voicenation_icon_" + icon + "%", player -> scoreboardIcon(icon));
         }
     }
 

@@ -7,6 +7,7 @@ import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.Dependency;
+import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -28,6 +29,9 @@ import de.voicecrack.voiceNationCore.managers.PunishmentManager;
 import de.voicecrack.voiceNationCore.managers.ReportManager;
 import de.voicecrack.voiceNationCore.managers.SessionTracker;
 import de.voicecrack.voiceNationCore.messaging.PluginMessageBridge;
+import de.voicecrack.voiceNationCore.util.Text;
+import net.luckperms.api.LuckPermsProvider;
+import net.luckperms.api.model.user.User;
 import org.slf4j.Logger;
 
 import java.nio.file.Path;
@@ -35,11 +39,12 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.13.0",
+        version = "1.13.2",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -73,6 +78,7 @@ public class VoiceNationCore {
     private final ConcurrentMap<UUID, ReconnectForfeit> reconnectForfeits = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> manhuntMatchStates = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, String> manhuntRoleOrders = new ConcurrentHashMap<>();
+    private final AtomicBoolean partyRankWarningLogged = new AtomicBoolean();
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
     @Inject
@@ -102,7 +108,7 @@ public class VoiceNationCore {
         ChatBufferManager chatBuffer = new ChatBufferManager();
         bridge = new PluginMessageBridge(CHANNEL);
         friendManager = new FriendManager(server, database);
-        partyManager = new PartyManager(server, bridge, config);
+        partyManager = new PartyManager(server, bridge, config, this::partyChatRankPrefix);
         manhuntRouter = new ManhuntRouter(server, partyManager, logger);
         manhuntRouter.refreshServerHealth();
         manhuntHealthTask = server.getScheduler().buildTask(this, manhuntRouter::refreshServerHealth)
@@ -276,6 +282,42 @@ public class VoiceNationCore {
     }
 
     private record ReconnectForfeit(String serverName, long expiresAtMillis) { }
+
+    private String partyChatRankPrefix(Player player) {
+        BadgesConfig current = badgesConfig;
+        if (current == null) return "<gray>[PLAYER]</gray> ";
+        String primaryGroup = "";
+        if (server.getPluginManager().getPlugin("luckperms").isPresent()) {
+            try {
+                User user = LuckPermsProvider.get().getUserManager().getUser(player.getUniqueId());
+                if (user != null) primaryGroup = user.getPrimaryGroup().toLowerCase(Locale.ROOT);
+            } catch (RuntimeException | LinkageError exception) {
+                if (partyRankWarningLogged.compareAndSet(false, true)) {
+                    logger.warn("LuckPerms is present but party-chat rank groups could not be read.", exception);
+                }
+            }
+        }
+
+        BadgesConfig.Rank matched = null;
+        for (BadgesConfig.Rank rank : current.ranks()) {
+            if (rank.id().equals("PLAYER")) continue;
+            if (rank.groups().contains(primaryGroup)
+                    || (!rank.permission().isBlank() && player.hasPermission(rank.permission()))) {
+                matched = rank;
+                break;
+            }
+        }
+        if (matched == null) {
+            matched = current.ranks().stream().filter(rank -> rank.id().equals("PLAYER"))
+                    .findFirst().orElse(null);
+        }
+        if (matched == null) return "<gray>[PLAYER]</gray> ";
+        if (current.enabled() && !matched.glyph().isBlank()) {
+            return current.formattedGlyph(matched.glyph()) + " ";
+        }
+        return "<" + matched.color() + ">[" + Text.escape(matched.id()) + "]</"
+                + matched.color() + "> ";
+    }
 
     private void initializeTabPlaceholderHook() {
         if (server.getPluginManager().getPlugin("tab").isEmpty()) {
