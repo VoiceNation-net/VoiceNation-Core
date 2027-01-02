@@ -48,6 +48,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private static final String MANHUNT_ROLE_ORDER_PLACEHOLDER = "%voicenation_manhunt_role_order%";
     private static final List<String> SCOREBOARD_ICON_IDS =
             List.of("player", "time", "role", "mode", "trophy", "network", "banner");
+    private static final List<String> SCOREBOARD_PANEL_IDS = List.of("top", "line", "bottom");
     private static final String NO_FRIENDS_ONLINE = "§7No friends online";
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final LegacyComponentSerializer LEGACY_AMPERSAND =
@@ -275,6 +276,9 @@ public final class TabPlaceholderHook implements AutoCloseable {
             register("%voicenation_scoreboard_" + icon + "%", player -> scoreboardIcon(icon));
             register("%voicenation_icon_" + icon + "%", player -> scoreboardIcon(icon));
         }
+        for (String panel : SCOREBOARD_PANEL_IDS) {
+            register("%voicenation_sb_" + panel + "%", player -> scoreboardPanel(panel));
+        }
     }
 
     private String rankBadge(TabPlayer tabPlayer) {
@@ -307,6 +311,18 @@ public final class TabPlaceholderHook implements AutoCloseable {
         BadgesConfig current = badgesConfig;
         return !closed && current.enabled()
                 ? current.formattedGlyph(current.scoreboardIcon(icon)) : "";
+    }
+
+    private String scoreboardPanel(String panel) {
+        BadgesConfig current = badgesConfig;
+        if (closed || !current.enabled()) return "";
+        String glyph = switch (panel) {
+            case "top" -> "\uE140";
+            case "line" -> "\uE141";
+            case "bottom" -> "\uE142";
+            default -> "";
+        };
+        return glyph.isEmpty() ? "" : current.formattedGlyph(glyph + "\uF808".repeat(16));
     }
 
     private String luckPermsPrimaryGroup(UUID playerId) {
