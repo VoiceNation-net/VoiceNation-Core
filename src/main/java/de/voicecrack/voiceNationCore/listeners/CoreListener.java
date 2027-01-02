@@ -62,6 +62,7 @@ public final class CoreListener {
     private final BiConsumer<String, String> matchStateHandler;
     private final ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions;
     private final BiConsumer<UUID, String> reconnectForfeitHandler;
+    private final BiConsumer<UUID, String> manhuntRoleUpdateHandler;
     private final ManhuntRouter manhuntRouter;
     private final ConcurrentMap<UUID, PendingServerStatus> pendingServerStatuses = new ConcurrentHashMap<>();
     private static final Set<String> MANHUNT_MATCH_STATES = Set.of(
@@ -73,7 +74,8 @@ public final class CoreListener {
                         BiConsumer<String, String> matchStateHandler,
                         ConcurrentMap<UUID, RejoinCommand.ReconnectSession> reconnectSessions,
                         BiConsumer<UUID, String> reconnectForfeitHandler,
-                        ManhuntRouter manhuntRouter) {
+                        ManhuntRouter manhuntRouter,
+                        BiConsumer<UUID, String> manhuntRoleUpdateHandler) {
         this.server = server;
         this.database = database;
         this.config = config;
@@ -89,6 +91,7 @@ public final class CoreListener {
         this.reconnectSessions = reconnectSessions;
         this.reconnectForfeitHandler = reconnectForfeitHandler;
         this.manhuntRouter = manhuntRouter;
+        this.manhuntRoleUpdateHandler = manhuntRoleUpdateHandler;
     }
 
     @Subscribe(order = PostOrder.FIRST)
@@ -132,6 +135,10 @@ public final class CoreListener {
         event.getPlayer().getCurrentServer().ifPresent(connection -> {
             bridge.send(connection, "PLAYER_SERVER", event.getPlayer().getUniqueId().toString(),
                     connection.getServer().getServerInfo().getName());
+            RegisteredServer previous = event.getPreviousServer();
+            if (previous == null || !previous.equals(connection.getServer())) {
+                manhuntRoleUpdateHandler.accept(event.getPlayer().getUniqueId(), "0");
+            }
             parties.onServerChanged(event.getPlayer(), event.getPreviousServer(), connection.getServer());
         });
     }
@@ -279,6 +286,10 @@ public final class CoreListener {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     updateManhuntMatchState(connection, sender, args);
                 }
+                case "MANHUNT_ROLE_UPDATE" -> {
+                    event.setResult(PluginMessageEvent.ForwardResult.handled());
+                    updateManhuntRoleOrder(connection, sender, args);
+                }
                 case "MANHUNT_REJOIN_FORFEIT" -> {
                     event.setResult(PluginMessageEvent.ForwardResult.handled());
                     clearManhuntReconnectSession(connection, sender, args);
@@ -380,6 +391,28 @@ public final class CoreListener {
             return;
         }
         matchStateHandler.accept(serverName, args[0]);
+    }
+
+    private void updateManhuntRoleOrder(ServerConnection source, Player sender, String[] args) {
+        String serverName = source.getServer().getServerInfo().getName();
+        String senderServer = sender.getCurrentServer()
+                .map(connection -> connection.getServer().getServerInfo().getName()).orElse("");
+        if (args.length != 2 || !parties.isManhuntServerName(serverName)
+                || !serverName.equalsIgnoreCase(senderServer)) {
+            invalidPayload(sender, "MANHUNT_ROLE_UPDATE");
+            return;
+        }
+        try {
+            UUID playerId = UUID.fromString(args[0]);
+            if (!playerId.equals(sender.getUniqueId())
+                    || !Set.of("0", "1", "2", "3", "4").contains(args[1])) {
+                invalidPayload(sender, "MANHUNT_ROLE_UPDATE");
+                return;
+            }
+            manhuntRoleUpdateHandler.accept(playerId, args[1]);
+        } catch (IllegalArgumentException exception) {
+            invalidPayload(sender, "MANHUNT_ROLE_UPDATE");
+        }
     }
 
     private void clearManhuntReconnectSession(ServerConnection source, Player sender, String[] args) {

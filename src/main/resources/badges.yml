@@ -1,0 +1,67 @@
+# VoiceNation bitmap badges and scoreboard icons.
+# Set enabled to true to activate the TAB placeholders after /vncore reload.
+enabled: false
+font: "voicenation:gui"
+
+rank-order:
+  - OWNER
+  - ADMIN
+  - MOD
+  - HELPER
+  - BUILDER
+  - MEDIA
+  - VIP
+  - MEMBER
+  - PLAYER
+
+ranks:
+  OWNER:
+    groups: ["owner"]
+    permission: "voicenation.rank.owner"
+    glyph: "\uE101"
+  ADMIN:
+    groups: ["admin", "administrator"]
+    permission: "voicenation.rank.admin"
+    glyph: "\uE102"
+  MOD:
+    groups: ["mod", "moderator"]
+    permission: "voicenation.rank.mod"
+    glyph: "\uE103"
+  HELPER:
+    groups: ["helper"]
+    permission: "voicenation.rank.helper"
+    glyph: "\uE104"
+  BUILDER:
+    groups: ["builder"]
+    permission: "voicenation.rank.builder"
+    glyph: "\uE105"
+  MEDIA:
+    groups: ["media", "creator"]
+    permission: "voicenation.rank.media"
+    glyph: "\uE106"
+  VIP:
+    groups: ["vip"]
+    permission: "voicenation.rank.vip"
+    glyph: "\uE107"
+  MEMBER:
+    groups: ["member"]
+    permission: "voicenation.rank.member"
+    glyph: "\uE108"
+  PLAYER:
+    groups: ["default", "player"]
+    permission: ""
+    glyph: "\uE109"
+
+role-glyphs:
+  runner: "\uE110"
+  hunter: "\uE111"
+  spectator: "\uE112"
+
+scoreboard-icons:
+  player: "\uE120"
+  time: "\uE121"
+  role: "\uE122"
+  mode: "\uE123"
+  trophy: "\uE124"
+  network: "\uE125"
+  banner: "\uE130"

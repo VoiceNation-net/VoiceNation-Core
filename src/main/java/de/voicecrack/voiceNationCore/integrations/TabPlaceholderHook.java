@@ -7,6 +7,7 @@ import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import de.voicecrack.voiceNationCore.config.BadgesConfig;
 import de.voicecrack.voiceNationCore.managers.FriendManager;
 import de.voicecrack.voiceNationCore.managers.PartyManager;
 import de.voicecrack.voiceNationCore.util.Text;
@@ -45,6 +46,8 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private static final int REFRESH_FAILURE_RETRY_MILLIS = 10_000;
     private static final int FRIEND_PLACEHOLDER_COUNT = 18;
     private static final String MANHUNT_ROLE_ORDER_PLACEHOLDER = "%voicenation_manhunt_role_order%";
+    private static final List<String> SCOREBOARD_ICON_IDS =
+            List.of("player", "time", "role", "mode", "trophy", "network", "banner");
     private static final String NO_FRIENDS_ONLINE = "§7No friends online";
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final LegacyComponentSerializer LEGACY_AMPERSAND =
@@ -57,6 +60,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private final FriendManager friends;
     private final PartyManager parties;
     private final Logger logger;
+    private final ConcurrentMap<UUID, String> manhuntRoleOrders;
     private final ConcurrentMap<UUID, List<FriendManager.PlayerRecord>> friendCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Long> nextRefreshAt = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Object> serverConnectionGenerations = new ConcurrentHashMap<>();
@@ -69,6 +73,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
             refreshFriendData(event.getPlayer().getUniqueId());
     private final EventHandler<TabLoadEvent> tabLoadHandler = event -> refreshAfterTabLoad();
     private volatile PlaceholderManager placeholderManager;
+    private volatile BadgesConfig badgesConfig;
     private EventBus eventBus;
     private boolean friendChangeListenerRegistered;
     private boolean playerLoadHandlerRegistered;
@@ -76,12 +81,30 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private volatile boolean closed;
 
     public TabPlaceholderHook(Object plugin, ProxyServer server, FriendManager friends,
-                              PartyManager parties, Logger logger) {
+                              PartyManager parties, Logger logger, BadgesConfig badgesConfig,
+                              ConcurrentMap<UUID, String> manhuntRoleOrders) {
         this.plugin = plugin;
         this.server = server;
         this.friends = friends;
         this.parties = parties;
         this.logger = logger;
+        this.badgesConfig = badgesConfig;
+        this.manhuntRoleOrders = manhuntRoleOrders;
+    }
+
+    public void reloadBadges(BadgesConfig config) {
+        badgesConfig = config;
+        try {
+            TabAPI tabApi = TabAPI.getInstance();
+            if (tabApi == null) return;
+            for (TabPlayer player : tabApi.getOnlinePlayers()) updatePlaceholders(player.getUniqueId());
+        } catch (RuntimeException | LinkageError exception) {
+            logger.warn("Could not refresh TAB badge placeholders after reloading badges.yml.", exception);
+        }
+    }
+
+    public void refreshPlayer(UUID playerId) {
+        updatePlaceholders(playerId);
     }
 
     public void register() {
@@ -246,6 +269,56 @@ public final class TabPlaceholderHook implements AutoCloseable {
         register("%voicenation_party_status%", player -> parties.party(player.getUniqueId())
                 .map(party -> "§d" + party.members().size() + "/" + parties.maxPartySize())
                 .orElse("§7None"));
+        register("%voicenation_rank_badge%", this::rankBadge);
+        register("%voicenation_manhunt_role_badge%", this::manhuntRoleBadge);
+        for (String icon : SCOREBOARD_ICON_IDS) {
+            register("%voicenation_scoreboard_" + icon + "%", player -> scoreboardIcon(icon));
+        }
+    }
+
+    private String rankBadge(TabPlayer tabPlayer) {
+        BadgesConfig current = badgesConfig;
+        if (closed || !current.enabled()) return "";
+        Player player = server.getPlayer(tabPlayer.getUniqueId()).orElse(null);
+        if (player == null) return "";
+
+        String tabGroup = tabPlayer.getGroup() == null
+                ? "" : tabPlayer.getGroup().toLowerCase(java.util.Locale.ROOT);
+        String permissionGroup = luckPermsPrimaryGroup(tabPlayer.getUniqueId());
+        for (BadgesConfig.Rank rank : current.ranks()) {
+            if (rank.id().equals("PLAYER")) continue;
+            if (rank.groups().contains(tabGroup) || rank.groups().contains(permissionGroup)
+                    || (!rank.permission().isBlank() && player.hasPermission(rank.permission()))) {
+                return current.formattedGlyph(rank.glyph());
+            }
+        }
+        return current.formattedGlyph(current.fallbackRankGlyph());
+    }
+
+    private String manhuntRoleBadge(TabPlayer tabPlayer) {
+        BadgesConfig current = badgesConfig;
+        if (closed || !current.enabled()) return "";
+        String roleOrder = manhuntRoleOrders.get(tabPlayer.getUniqueId());
+        return current.formattedGlyph(current.roleGlyph(roleOrder == null ? "" : roleOrder));
+    }
+
+    private String scoreboardIcon(String icon) {
+        BadgesConfig current = badgesConfig;
+        return !closed && current.enabled()
+                ? current.formattedGlyph(current.scoreboardIcon(icon)) : "";
+    }
+
+    private String luckPermsPrimaryGroup(UUID playerId) {
+        if (server.getPluginManager().getPlugin("luckperms").isEmpty()) return "";
+        try {
+            User user = LuckPermsProvider.get().getUserManager().getUser(playerId);
+            return user == null ? "" : user.getPrimaryGroup().toLowerCase(java.util.Locale.ROOT);
+        } catch (RuntimeException | LinkageError exception) {
+            if (luckPermsWarningLogged.compareAndSet(false, true)) {
+                logger.warn("LuckPerms is present but rank groups could not be read.", exception);
+            }
+            return "";
+        }
     }
 
     private void register(String identifier, java.util.function.Function<TabPlayer, String> function) {

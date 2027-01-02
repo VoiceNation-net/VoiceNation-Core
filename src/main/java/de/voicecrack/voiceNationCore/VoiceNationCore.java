@@ -12,9 +12,11 @@ import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.scheduler.ScheduledTask;
 import de.voicecrack.voiceNationCore.commands.CoreCommand;
+import de.voicecrack.voiceNationCore.commands.CoreAdminCommand;
 import de.voicecrack.voiceNationCore.commands.RejoinCommand;
 import de.voicecrack.voiceNationCore.managers.AuditLogDispatcher;
 import de.voicecrack.voiceNationCore.config.PluginConfig;
+import de.voicecrack.voiceNationCore.config.BadgesConfig;
 import de.voicecrack.voiceNationCore.database.Database;
 import de.voicecrack.voiceNationCore.integrations.TabPlaceholderHook;
 import de.voicecrack.voiceNationCore.listeners.CoreListener;
@@ -37,7 +39,7 @@ import java.util.concurrent.ConcurrentMap;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.12.3",
+        version = "1.13.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
@@ -55,6 +57,7 @@ public class VoiceNationCore {
     private final Path dataDirectory;
     private Database database;
     private PluginConfig config;
+    private volatile BadgesConfig badgesConfig;
     private FriendManager friendManager;
     private PartyManager partyManager;
     private ManhuntRouter manhuntRouter;
@@ -69,6 +72,7 @@ public class VoiceNationCore {
             new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, ReconnectForfeit> reconnectForfeits = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> manhuntMatchStates = new ConcurrentHashMap<>();
+    private final ConcurrentMap<UUID, String> manhuntRoleOrders = new ConcurrentHashMap<>();
     private static volatile de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI api;
 
     @Inject
@@ -82,6 +86,7 @@ public class VoiceNationCore {
     public void onProxyInitialization(ProxyInitializeEvent event) {
         try {
             config = PluginConfig.load(dataDirectory);
+            badgesConfig = BadgesConfig.load(dataDirectory);
             database = new Database(config);
             database.initializeSchema().whenComplete((ignored, error) -> {
                 if (error != null) {
@@ -118,7 +123,7 @@ public class VoiceNationCore {
                 server, database, config, bridge, friendManager, partyManager,
                 punishmentManager, reportManager, chatBuffer, sessionTracker, logger,
                 this::updateManhuntMatchState, reconnectSessions, this::forfeitReconnectSession,
-                manhuntRouter
+                manhuntRouter, this::updateManhuntRoleOrder
         ));
         CoreCommand command = new CoreCommand(server, config, friendManager, partyManager, punishmentManager,
                 reportManager, bridge, sessionTracker, this::forfeitReconnectSession);
@@ -145,6 +150,7 @@ public class VoiceNationCore {
         server.getCommandManager().register("sessions", command);
         server.getCommandManager().register("punishments", command);
         server.getCommandManager().register("adminspectate", command);
+        server.getCommandManager().register("vncore", new CoreAdminCommand(this));
         logger.info("VoiceNation-Core initialized.");
     }
 
@@ -178,6 +184,7 @@ public class VoiceNationCore {
 
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
+        updateManhuntRoleOrder(event.getPlayer().getUniqueId(), "0");
         expireReconnectSessions();
         event.getPlayer().getCurrentServer().ifPresent(connection -> {
             String serverName = connection.getServer().getServerInfo().getName();
@@ -274,7 +281,8 @@ public class VoiceNationCore {
         if (server.getPluginManager().getPlugin("tab").isEmpty()) {
             return;
         }
-        TabPlaceholderHook hook = new TabPlaceholderHook(this, server, friendManager, partyManager, logger);
+        TabPlaceholderHook hook = new TabPlaceholderHook(this, server, friendManager, partyManager, logger,
+                badgesConfig, manhuntRoleOrders);
         try {
             hook.register();
             server.getEventManager().register(this, hook);
@@ -286,10 +294,33 @@ public class VoiceNationCore {
             } catch (RuntimeException | LinkageError unregisterError) {
                 logger.warn("Could not unregister the partially initialized TAB listener.", unregisterError);
             }
+
             hook.close();
             logger.warn("TAB is present but its placeholder integration could not be initialized; continuing without it.",
                     exception);
         }
+    }
+
+    public boolean reloadBadges() {
+        try {
+            BadgesConfig reloaded = BadgesConfig.load(dataDirectory);
+            badgesConfig = reloaded;
+            if (tabPlaceholderHook != null) tabPlaceholderHook.reloadBadges(reloaded);
+            logger.info("VoiceNation badge and scoreboard icon settings reloaded.");
+            return true;
+        } catch (Exception exception) {
+            logger.error("Unable to reload VoiceNation badges.yml.", exception);
+            return false;
+        }
+    }
+
+    private void updateManhuntRoleOrder(UUID playerId, String roleOrder) {
+        if ("1".equals(roleOrder) || "2".equals(roleOrder) || "3".equals(roleOrder)) {
+            manhuntRoleOrders.put(playerId, roleOrder);
+        } else {
+            manhuntRoleOrders.remove(playerId);
+        }
+        if (tabPlaceholderHook != null) tabPlaceholderHook.refreshPlayer(playerId);
     }
 
     public static de.voicecrack.voiceNationCore.api.VoiceNationCoreAPI getApi() {
