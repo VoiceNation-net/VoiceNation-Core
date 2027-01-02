@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Plugin(
         id = "voicenation-core",
         name = "VoiceNation-Core",
-        version = "1.13.2",
+        version = "1.14.0",
         dependencies = {
                 @Dependency(id = "luckperms", optional = true),
                 @Dependency(id = "floodgate", optional = true),
