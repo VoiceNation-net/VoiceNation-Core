@@ -164,7 +164,7 @@ public final class PartyManager {
         Party party = parties.get(sender.getUniqueId());
         if (party == null) throw new IllegalStateException("You are not in a party.");
         String formatted = "<#E03CE0>[Party] " + partyRankPrefix.apply(sender)
-                + "<#FF55FF>" + Text.escape(sender.getUsername()) + " <dark_gray>┃ <white>"
+                + "<#FF55FF>" + Text.escape(sender.getUsername()) + " <white>"
                 + Text.escape(message);
         for (UUID member : party.members()) notify(member, formatted);
     }
