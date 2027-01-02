@@ -135,12 +135,12 @@ public final class BadgesConfig {
     }
 
     private static void migrateDefaults(Path file) throws Exception {
-        String contents = Files.readString(file, StandardCharsets.UTF_8);
-        Object loaded = new Yaml().load(contents);
+        String original = Files.readString(file, StandardCharsets.UTF_8);
+        String contents = original;
+        Object loaded = new Yaml().load(original);
         if (!(loaded instanceof Map<?, ?> rawRoot)) return;
         Map<String, Object> root = stringMap(rawRoot);
         int configVersion = integer(root.get("config-version"), 0);
-        if (configVersion >= 3) return;
         if (configVersion < 2) {
             contents = contents.replaceFirst("(?m)^enabled:[ \\t]*false[ \\t]*$", "enabled: true");
         }
@@ -148,12 +148,37 @@ public final class BadgesConfig {
             contents = replaceSection(contents, "rank-order", "ranks", MIGRATED_RANK_ORDER);
             contents = replaceSection(contents, "ranks", "role-glyphs", MIGRATED_RANKS);
         }
-        if (root.containsKey("config-version")) {
-            contents = contents.replaceFirst("(?m)^config-version:[^\\r\\n]*$", "config-version: 3");
-        } else {
-            contents = contents.stripTrailing() + "\n\nconfig-version: 3\n";
+        boolean hasOnlineIcon = section(root.get("scoreboard-icons")).keySet().stream()
+                .anyMatch(key -> key.equalsIgnoreCase("online"));
+        if (!hasOnlineIcon) {
+            contents = addOnlineIcon(contents);
         }
-        Files.writeString(file, contents, StandardCharsets.UTF_8);
+        if (configVersion < 4) {
+            if (root.containsKey("config-version")) {
+                contents = contents.replaceFirst("(?m)^config-version:[^\\r\\n]*$", "config-version: 4");
+            } else {
+                contents = contents.stripTrailing() + "\n\nconfig-version: 4\n";
+            }
+        }
+        if (!contents.equals(original)) {
+            Files.writeString(file, contents, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String addOnlineIcon(String contents) {
+        String newline = contents.contains("\r\n") ? "\r\n" : "\n";
+        int sectionStart = contents.indexOf("scoreboard-icons:");
+        if (sectionStart < 0) {
+            return contents.stripTrailing() + newline + newline
+                    + "scoreboard-icons:" + newline + "  online: \"\\uE126\"" + newline;
+        }
+        int lineEnd = contents.indexOf('\n', sectionStart);
+        if (lineEnd < 0) {
+            return contents + newline + "  online: \"\\uE126\"" + newline;
+        }
+        return contents.substring(0, lineEnd + 1)
+                + "  online: \"\\uE126\"" + newline
+                + contents.substring(lineEnd + 1);
     }
 
     private static String replaceSection(String contents, String section, String nextSection, String replacement) {

@@ -47,7 +47,7 @@ public final class TabPlaceholderHook implements AutoCloseable {
     private static final int FRIEND_PLACEHOLDER_COUNT = 18;
     private static final String MANHUNT_ROLE_ORDER_PLACEHOLDER = "%voicenation_manhunt_role_order%";
     private static final List<String> SCOREBOARD_ICON_IDS =
-            List.of("player", "time", "role", "mode", "trophy", "network", "banner");
+            List.of("player", "time", "role", "mode", "trophy", "network", "online", "banner");
     private static final List<String> SCOREBOARD_PANEL_IDS = List.of("top", "line", "bottom");
     private static final String NO_FRIENDS_ONLINE = "§7No friends online";
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();

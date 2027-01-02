@@ -1,6 +1,6 @@
 # VoiceNation bitmap badges and scoreboard icons.
 # Badges and scoreboard icons are enabled by default.
-config-version: 3
+config-version: 4
 enabled: true
 font: "voicenation:gui"
 
@@ -65,4 +65,5 @@ scoreboard-icons:
   mode: "\uE123"
   trophy: "\uE124"
   network: "\uE125"
+  online: "\uE126"
   banner: "\uE130"
